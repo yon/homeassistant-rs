@@ -33,6 +33,12 @@ The [36 capabilities](../architecture/capabilities.md) describe the port. [Miles
 
 No second controller, dashboard fork, silent Python Core fallback or claim of universal integration coverage. An unsupported setup must identify the gap before it can damage stored data. A passing simulator demonstration does not qualify a household for migration.
 
+## Release criteria
+
+Before qualifying a release, publish the dated device and workflow list, host, workload, failure cases and soak conditions. Establish a repeatable stock baseline. Agree on hard limits for total memory including workers, tail latency to observation, reliability and coverage before scoring the Rust build. Missing thresholds or a missed limit block release. A required household workflow cannot be averaged away.
+
 ## Open questions
 
-The [original design](https://github.com/yon/homeassistant-rs/blob/cf38e88/docs/architecture.md#success-criteria) proposed 50% less memory, 90% of popular integrations and seven crash-free days. No reproducible baseline or fixed popularity list accompanied those targets. Report against them as hypotheses. Publish the dated denominator, platform, equal-work measurements, tail latency and soak conditions before setting release thresholds. A required household workflow cannot be averaged away.
+The [original design](https://github.com/yon/homeassistant-rs/blob/cf38e88/docs/architecture.md#success-criteria) proposed 50% less memory, 90% of popular integrations and seven crash-free days. No reproducible baseline or fixed popularity list accompanied those targets.
+
+[NEEDS CLARIFICATION: Are those three figures mandatory minimums? | recommended: Measure stock first, then agree on release limits before scoring Rust. Keep reporting the historical targets for comparison.]

@@ -69,8 +69,9 @@ motion pulse. Test both cases against [upstream event tests](https://github.com/
 | [Extension system](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/helpers/integration_platform.py#L172) | HA discovers modules through manifests and Python imports. Integrations register callbacks, services, event types, conditions and triggers with HA itself. | Give native and Python providers the same versioned registration contract. Validate names, schemas and permissions in Rust. Evaluate [Tonic](https://docs.rs/tonic/) with generated Python clients against a framed local socket for worker calls. |
 
 **Process boundary:** the [current bridge](../../crates/ha-py-bridge) embeds Python.
-The first release must run each Python integration in its own supervised process,
-with no embedded fallback. Rust owns state, authorization and event order.
+The first release must run each Python integration in its own supervised process.
+Separate accounts and permission scopes need distinct workers. No embedded fallback.
+Rust owns state, authorization and event order.
 Test immediate reads, synchronous unsubscribe and callbacks across the boundary.
 Kill a worker after a device receives a toggle but before it replies. Other
 integrations must stay responsive. Reconcile the device without sending a second toggle.
@@ -139,6 +140,18 @@ Assist device control. Test discovery and invocation separately with each identi
 As a Rust extension, preview dependent edits before renaming an entity and reject
 a stale plan if someone changed a rule in the dashboard. Keep this extension
 distinct from upstream tool behavior.
+
+## Where to follow delivery
+
+These issues own the first demonstrations. A successful example does not certify the rest of its category.
+
+| Capability group | Work in GitHub |
+| --- | --- |
+| Core runtime | [Lifecycle and event order](https://github.com/yon/homeassistant-rs/issues/59), [services and context](https://github.com/yon/homeassistant-rs/issues/57), [targeting](https://github.com/yon/homeassistant-rs/issues/62), [scheduling](https://github.com/yon/homeassistant-rs/issues/64) |
+| Integrations and configuration | [Worker isolation](https://github.com/yon/homeassistant-rs/issues/60), [setup, flows and updates](https://github.com/yon/homeassistant-rs/issues/61), [discovery and extensions](https://github.com/yon/homeassistant-rs/issues/69) |
+| Automation and execution | [Local rules, scripts, helpers and traces](https://github.com/yon/homeassistant-rs/issues/64), [definition changes](https://github.com/yon/homeassistant-rs/issues/65) |
+| Storage and persistence | [Stores and restoration](https://github.com/yon/homeassistant-rs/issues/66), [Recorder, history and statistics](https://github.com/yon/homeassistant-rs/issues/67), [backup and migration](https://github.com/yon/homeassistant-rs/issues/68) |
+| Interfaces and management | [Identity and policy](https://github.com/yon/homeassistant-rs/issues/62), [API, dashboard and MCP](https://github.com/yon/homeassistant-rs/issues/63), [administration and specialized services](https://github.com/yon/homeassistant-rs/issues/71) |
 
 ## Keeping the map current
 

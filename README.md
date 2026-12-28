@@ -23,12 +23,15 @@ make check
 make build
 ```
 
-Use [the pinned Rust toolchain](rust-toolchain.toml) and Python 3.13 for the existing bridge. `make run` starts the legacy server with embedded Python. The [Makefile](Makefile) sets Python and frontend paths. The default port is 8123. The running server reads `HA_CONFIG_DIR` and `HA_PORT`.
+Use [the workspace Rust toolchain](rust-toolchain.toml) and Python 3.13 for the existing bridge. `make run` starts the legacy server with embedded Python. The [Makefile](Makefile) sets Python and frontend paths. The default port is 8123. The running server reads `HA_CONFIG_DIR` and `HA_PORT`.
+
+For bridge and Python tests, install the development dependencies in the disposable environment with `.venv/bin/pip install -e vendor/ha-core`. The [compatibility job](.github/workflows/ci.yml) also installs the pinned test plugins. Results using those dependencies are mixed.
 
 | Command | What it checks today |
 | --- | --- |
 | `make check` | Workspace compilation |
-| `make check-all` | Build, Rust test target and lint |
+| `make test-rust-workspace` | Workspace tests without the Python bridge or extension. Needs the pinned integration metadata. |
+| `make check-all` | Build, workspace and mixed bridge tests, and lint |
 | `make test-python` | Python extension and bridge suites |
 | `make test-integration` | Server integration tests |
 | `make test-ha-compat` | [Upstream tests with a mixed runtime](tests/ha_compat/README.md) |

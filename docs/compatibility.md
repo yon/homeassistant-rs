@@ -32,6 +32,7 @@ Keep tests requiring Python Core outside candidate lanes. Label them mixed or bl
 
 - Pin upstream commit, test digest, full parameterized case ID, fixture differences, permitted dependencies, lane, required operation, assertion and negative control. Bind results to the candidate commit, artifact digest, run, instance and request.
 - For Rust credit, correlate a receipt from the actual Rust operation with the assertion and independent observation. A binding import or setup call cannot qualify. In a separate run, break just that operation. The designated assertion must fail. A crash or missing receipt alone proves nothing.
+- Capture the complete result at the Rust boundary before any Python adapter runs. The independent checker compares it to the stock observation and to the value presented to the test. Allow only reviewed representation changes. Missing fields, synthesized defaults, changed types or missing boundary evidence block credit even if pytest passes.
 - Allow one terminal result per case and run: `ReferenceObserved`, `RustVerified`, `IntegrationVerified`, `Mismatch(reason)` or `Blocked(reason)`. Only native and strict lanes qualify for `RustVerified`. A required case without its designated result blocks promotion.
 
 **CI safeguards.**
@@ -40,7 +41,7 @@ Keep tests requiring Python Core outside candidate lanes. Label them mixed or bl
 - Use fresh environments with separate writable copies, synthetic users and an independent simulator. No shared caches, host imports, runtime installs, live devices or route to the reference. Disable implicit Python paths and plugin loading. Verify binding identity and symbols before collection. Reject Python Core even as a transitive dependency. A caught fallback attempt still fails the run.
 - Match collected and completed IDs to the manifest. Reject empty runs, missing parameters, unexpected skips, deselections or `xfail` changes. Cancellation, absent reports and evidence from another build or run block promotion. Keep new cases visible as unclassified. Require independent review of changes to checks, fixtures, expectations and coverage, separate from the implementation.
 
-**Python integrations from the first release.** Give each integration domain its own supervised process. Entries within a domain retain separate scopes and generations. No shared Python host, embedded fallback or second controller. Rust owns authorization, state, event order and dispatch.
+**Python integrations from the first release.** Give each integration domain its own supervised process. Split distinct accounts and permission scopes into separate processes. Treat everything in one worker as mutually trusted. Never trust a worker-supplied entry ID as authority. No shared Python host, embedded fallback or second controller. Rust owns authorization, state, event order and dispatch.
 
 - Bind identity to a private connection. Check protocol, bundle, scope, generation and sequence. Synchronize the initial view and subscriptions at one revision. Enforce resource, credential and network limits outside the worker. Deny direct writes to home stores. Reject incompatible workers before setup.
 - Each generation moves through `Starting → Synchronizing → Ready → Draining → Stopped`. Failure ends any active generation as `Failed`. Retire its permissions and callbacks before a bounded restart. Reject late replies. Resynchronize state and subscriptions. Report missed triggers explicitly.
@@ -48,10 +49,14 @@ Keep tests requiring Python Core outside candidate lanes. Label them mixed or bl
 
 ## Acceptance scenarios
 
+First proposed strict case: [`tests/test_core.py::test_state_as_dict`](https://github.com/home-assistant/core/blob/88cf139e2cae5a6b00e7c4ee747b0cf28178b572/tests/test_core.py#L1068). It has no parameters. Preserve the full dictionary, read-only wrappers and repeated-call identity checks. Confirm collection and a passing stock run before freezing the case. If it cannot run unchanged without Core, record it as blocked.
+
 | Exercise | Required observation |
 | --- | --- |
 | Remove or replace the binding, introduce Python Core through a dependency, then drop a test parameter. Run each fault separately. | The checker rejects each run for the corresponding reason, even if the runner reports success. |
 | Break Rust state serialization while leaving entity ID validation intact. | The dictionary assertion fails. A Python helper cannot supply the answer. |
+| Omit `last_reported` in Rust and let a Python helper restore it. | The independent comparison rejects the missing field even if the final dictionary is correct. |
+| Configure two accounts in one domain with different grants. Have the first worker name the second entry and try to read its secrets or issue its command. | Distinct processes and credentials. No disclosure, registration, report or command for the second account. |
 | Register, fire, read immediately, unsubscribe synchronously, fire again. Repeat through strict pytest and a running worker. | One delivery with the stock read value and ordering. Replacing delivery with a no-op fails the assertion. Reload leaves no old listener. |
 | Run polling and push integrations plus a native light. Kill one worker after the simulator receives a toggle, before acknowledgement. | Verify distinct processes. The dashboard and other providers respond. One command, uncertain outcome, stale reports rejected, then reconciliation without a duplicate. |
 | Use the unmodified dashboard, public API, Model Context Protocol (MCP) and an automation. Delay a report, reject a command and revoke access before dispatch. | Compare discovery, permissions, errors and observed state with stock per caller and endpoint. No false confirmation. Denied calls send zero commands. |

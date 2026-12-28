@@ -14,6 +14,12 @@ Start with a light and an independent simulator. The first proof is small enough
 | [6. Run a representative home](https://github.com/yon/homeassistant-rs/milestone/6) | Add integrations from the published profile, operate offline where supported and recover failures under load. | Evaluate usefulness, integration gaps and whole-system performance. |
 | [7. Upgrade across releases](https://github.com/yon/homeassistant-rs/milestone/7) | Move the same home to the next supported release, verify the UI and tools, then roll back on copies. | Measure the effort to stay current and publish exactly what works. |
 
+## First demonstration
+
+Start with [stock HA measurements](https://github.com/yon/homeassistant-rs/issues/74). Freeze the simulator, inputs, permission cases, expected event order and failure traces independently. Keep observed stock behavior separate from additional Rust guarantees. Never take expected results from either contender.
+
+Then build [native control](https://github.com/yon/homeassistant-rs/issues/73) while a separate change establishes the [independent checker](https://github.com/yon/homeassistant-rs/issues/76). Compare [both designs](https://github.com/yon/homeassistant-rs/issues/84) on the same verified workload. The choice covers native light control only. Recheck it with workers in milestone 2, the dashboard and MCP in 3, and an upstream change in 7.
+
 ## How to execute
 
 1. Open a milestone. Read the component parent, task, comments, linked changes and blockers. The parent owns one shared contract. A milestone is a delivery target, not a reason to block unrelated work.

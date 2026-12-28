@@ -3,7 +3,7 @@
 | Term | Meaning here |
 | --- | --- |
 | Home | One Home Assistant installation. Rust owns its state, ordering and access decisions. |
-| Domain / entry | An integration type / one configured instance. A domain's isolated worker can host several entries with distinct permissions. |
+| Domain / entry | An integration type / one configured instance. A worker hosts a single domain and cannot span accounts or permission scopes. |
 | Entity | An addressable device capability or virtual object. Its current `entity_id` can change. Preserve stable registry identity when renaming. |
 | Provider | Native code or a Python integration that talks to a device. A generation identifies one lifetime of a registration. |
 | Request / dispatch / observation | What a caller wants / what happened sending it / what the provider saw. Only the last is evidence of observed state. |

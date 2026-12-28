@@ -27,7 +27,7 @@ and its unmodified frontend. Preserve existing configurations, integrations, aut
 Make APIs and the Model Context Protocol (MCP) primary management interfaces. The home must work locally without an agent.
 Encode rules once in Rust types and pure functions. Measure both runtime cost and the work to keep up with HA.
 
-Before running strict tests or building a worker, prove a compatible runtime in a clean environment. [HA 2026.12.3 requires Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.3/pyproject.toml#L24). The [locked PyO3](../../Cargo.lock) [supports through Python 3.13](https://github.com/PyO3/pyo3/blob/v0.22.6/pyo3-ffi/build.rs#L21). Evaluate a compatible test binding or a thin process client. The server must not depend on either.
+Before running strict tests or building a worker, prove a compatible runtime in a clean environment. [HA 2026.12.3 requires Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.3/pyproject.toml#L24). The [workspace](../../Cargo.toml) requests PyO3 0.22. The local resolution, [0.22.6, supports through Python 3.13](https://github.com/PyO3/pyo3/blob/v0.22.6/pyo3-ffi/build.rs#L21). Record the actual resolution on each build. Evaluate a compatible test binding or a thin process client. The server must not depend on either.
 
 The [project rules](../../AGENTS.md) govern changes. The [capability map](capabilities.md)
 compares upstream behavior with proposed implementations. The [roadmap](../roadmap.md) sets delivery order.
@@ -84,11 +84,13 @@ Explicit state edits and restored values have separate origins.
 | --- | --- |
 | Application | Adapt HA requests and tool schemas. Resolve overlapping targets once using stable registry identities. Keep access policy and session revocation here. Validate custom actions against registered schemas. |
 | Domain and runtime | Pure rules take facts and time and return changes and effects. One Rust writer commits state, indexes and sequence together. Bounded queues move slow work outside that step. |
-| Events and programs | Snapshot listeners in order. Finish dispatching an event before nested events. Never hold a lock across callbacks. Interpret scripts with branches, waits, parallel runs, cancellation and traces. Reserve state machines for fixed lifecycles. |
+| Events and programs | Snapshot listeners in order. Dispatch the current event before nested events without waiting for async listeners to finish. Never hold a lock across callbacks. Interpret scripts with branches, waits, parallel runs, cancellation and traces. Reserve state machines for fixed lifecycles. |
 | Supervisor and providers | One active provider per entity. Native code and Python workers use one versioned contract. Workers keep device clients, callback handles and a disposable, scoped view. Rust owns registrations and ordering. |
 | Persistence | Keep versioned configuration and registries, opt-in restore snapshots and SQLite Recorder history separate. Track queued and committed writes independently. Helpers must restore with Recorder disabled. |
 
 **Worker lifecycle.** From day one, each Python integration domain runs in its own process.
+Split different accounts and permission scopes into separate workers, even for the same domain.
+Bind each connection to that scope before setup. Deny setup if secrets or permissions cannot be isolated.
 Each setup of a configuration entry gets a fresh identity, its generation, and scoped permissions.
 Pin dependencies before launch. A worker starts, synchronizes its snapshot and subscriptions at one revision,
 becomes ready, drains and ends `Stopped`. Failure at any active step ends that generation `Failed`.
@@ -148,6 +150,6 @@ then start only the previous controller. Verify identities, rules, history and f
 
 ## Alternatives considered
 
-- **Repair each existing handler.** Less initial change, but clients could disagree on authorization and failure. Compare both designs with the same workers, workload and upstream upgrade. Prefer local repairs only if they enforce the same guarantees for less upkeep. Keep one production path.
+- **Repair each existing handler.** Less initial change, but clients could disagree on authorization and failure. Compare `handle_light(request, session, provider)` with `decide → admit → dispatch` on the same native fixture. Keep one provisional path. Revisit it with isolated workers, the official dashboard and an upstream change before claiming lower maintenance cost. See the [comparison protocol](../brainstorm/20261228-rust-port.md).
 - **Embed Python or pool integrations.** Saves process overhead but lets one crash interrupt unrelated domains.
 - **Give every entity its own queue.** Adds coordination for cross-entity rules and listener order. Partition only if measurements show the ordered writer limits throughput.
