@@ -417,7 +417,7 @@ fn test_contains_string_true() {
         engine
             .render("{{ 'hello world' | contains('world') }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -428,7 +428,7 @@ fn test_contains_string_false() {
         engine
             .render("{{ 'hello world' | contains('foo') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -441,7 +441,7 @@ fn test_contains_list_true() {
             serde_json::json!({"items": [1, 2, 3]}),
         )
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 #[test]
@@ -453,5 +453,5 @@ fn test_contains_list_false() {
             serde_json::json!({"items": [1, 2, 3]}),
         )
         .unwrap();
-    assert_eq!(result, "false");
+    assert_eq!(result, "False");
 }

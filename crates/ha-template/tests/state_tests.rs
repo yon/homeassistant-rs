@@ -179,7 +179,7 @@ fn test_is_state_true() {
         engine
             .render("{{ is_state('light.living_room', 'on') }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -190,7 +190,7 @@ fn test_is_state_false() {
         engine
             .render("{{ is_state('light.living_room', 'off') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -201,7 +201,7 @@ fn test_is_state_with_list_matching() {
         engine
             .render("{{ is_state('light.living_room', ['on', 'off']) }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -212,7 +212,7 @@ fn test_is_state_with_list_not_matching() {
         engine
             .render("{{ is_state('light.living_room', ['off', 'unavailable']) }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -223,7 +223,7 @@ fn test_is_state_nonexistent_entity() {
         engine
             .render("{{ is_state('light.nonexistent', 'on') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -234,7 +234,7 @@ fn test_is_state_unavailable() {
         engine
             .render("{{ is_state('switch.unavailable_device', 'unavailable') }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -245,7 +245,7 @@ fn test_is_state_unknown() {
         engine
             .render("{{ is_state('switch.unknown_device', 'unknown') }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -298,7 +298,7 @@ fn test_state_attr_numeric_comparison() {
         engine
             .render("{{ state_attr('device_tracker.paulus', 'battery') > 50 }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -309,7 +309,7 @@ fn test_is_state_attr_matching() {
         engine
             .render("{{ is_state_attr('light.living_room', 'brightness', 255) }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -320,7 +320,7 @@ fn test_is_state_attr_not_matching() {
         engine
             .render("{{ is_state_attr('light.living_room', 'brightness', 100) }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -333,7 +333,7 @@ fn test_has_value_true() {
         engine
             .render("{{ has_value('light.living_room') }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -344,7 +344,7 @@ fn test_has_value_false_unavailable() {
         engine
             .render("{{ has_value('switch.unavailable_device') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -355,7 +355,7 @@ fn test_has_value_false_unknown() {
         engine
             .render("{{ has_value('switch.unknown_device') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -366,7 +366,7 @@ fn test_has_value_nonexistent_entity() {
         engine
             .render("{{ has_value('switch.nonexistent') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -426,7 +426,7 @@ fn test_multiple_state_checks() {
     let template =
         r#"{{ is_state('light.living_room', 'on') and is_state('binary_sensor.motion', 'on') }}"#;
     let result = engine.render(template).unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 #[test]

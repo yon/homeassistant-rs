@@ -83,7 +83,7 @@ fn test_is_state_empty_string() {
         engine
             .render("{{ is_state('sensor.empty_state', '') }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -98,7 +98,7 @@ fn test_is_state_zero() {
     let engine = setup_engine_with_states();
     assert_eq!(
         engine.render("{{ is_state('sensor.zero', '0') }}").unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -109,7 +109,7 @@ fn test_state_zero_as_number() {
         engine
             .render("{{ states('sensor.zero') | int == 0 }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -218,7 +218,7 @@ fn test_nonexistent_entity_is_state() {
         engine
             .render("{{ is_state('sensor.does_not_exist', 'on') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -238,7 +238,7 @@ fn test_nonexistent_entity_has_value() {
         engine
             .render("{{ has_value('sensor.does_not_exist') }}")
             .unwrap(),
-        "false"
+        "False"
     );
 }
 
@@ -462,7 +462,7 @@ fn test_compare_different_types() {
     // Comparing string to number
     let result = engine.render("{{ '5' == 5 }}").unwrap();
     // In Jinja2, these are not equal
-    assert_eq!(result, "false");
+    assert_eq!(result, "False");
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn test_compare_none_values() {
     let result = engine
         .render_with_context("{{ a == b }}", serde_json::json!({"a": null, "b": null}))
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 // ==================== Template syntax edge cases ====================
