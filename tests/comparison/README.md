@@ -19,4 +19,4 @@ make ha-stop
 
 Stop the Rust server separately. The [comparison targets](../Makefile) default to ports 18123 for stock and 18124 for Rust. Check actual versions and test counts before interpreting output. Use `make -f tests/Makefile ha-logs` for Docker diagnostics. The comparison invokes ignored tests in [ha-test-comparison](../../crates/ha-test-comparison). Inspect failures and skips rather than relying solely on the exit status.
 
-On an upstream update, compare [version metadata](ha-versions.toml), [container configuration](docker-compose.yml), Make defaults, the submodule and the frontend package. Compare two stock releases before changing expectations. Retain a sanitized reproducer for each difference.
+These defaults describe the legacy prototype. For the restart, use the [stable reference](../../docs/compatibility.md#reference-tracks) separately. On an upstream update, compare [version metadata](ha-versions.toml), [container configuration](docker-compose.yml), Make defaults, the submodule and the frontend package. Compare two stock releases before changing expectations. Retain a sanitized reproducer for each difference.

@@ -16,7 +16,9 @@ Start with a light and an independent simulator. The first proof is small enough
 
 ## First demonstration
 
-Start with [stock HA measurements](https://github.com/yon/homeassistant-rs/issues/74). Freeze the simulator, inputs, permission cases, expected event order and failure traces independently. Keep observed stock behavior separate from additional Rust guarantees. Never take expected results from either contender.
+First [pin and run stock HA](https://github.com/yon/homeassistant-rs/issues/93). Use the [stable reference](compatibility.md#reference-tracks) in a clean environment, separate from the legacy checkout. Before [capturing stock results](https://github.com/yon/homeassistant-rs/issues/74), check that the task, test source and running Core all name the same stable commit. Resolve any mismatch before recording evidence.
+
+Freeze the simulator, inputs, permission cases, expected event order and failure traces independently. Keep observed stock behavior separate from additional Rust guarantees. Never take expected results from either contender.
 
 Then build [native control](https://github.com/yon/homeassistant-rs/issues/73) while a separate change establishes the [independent checker](https://github.com/yon/homeassistant-rs/issues/76). Compare [both designs](https://github.com/yon/homeassistant-rs/issues/84) on the same verified workload. The choice covers native light control only. Recheck it with workers in milestone 2, the dashboard and MCP in 3, and an upstream change in 7.
 
@@ -25,7 +27,7 @@ Then build [native control](https://github.com/yon/homeassistant-rs/issues/73) w
 1. Open a milestone. Read the component parent, task, comments, linked changes and blockers. The parent owns one shared contract. A milestone is a delivery target, not a reason to block unrelated work.
 2. Expand later component outcomes into small tasks when their inputs are known. Each task gets a native type, one parent and milestone, a failing example, a demo and a check for each acceptance criterion. Link only real merge prerequisites. Assign at start. Findings need a reproducer before classification as bugs.
 3. Before implementation, capture stock outputs and versioned fixtures independently. Separate changes to the judge from the behavior it checks. Use a simulator and fresh home per run. A task closes on merged evidence. A parent closes when the combined demonstration passes.
-4. Start comparing releases with the first fixture. At each beta or stable release, compare stock to stock, open bounded follow-up issues and rerun affected cases. Publish gaps and recovery steps with the tested build. The seventh milestone proves one upgrade, then repeat that process for each new target.
+4. Start [comparing releases](https://github.com/yon/homeassistant-rs/issues/95) with the first fixture. Follow the [stable, next and dev policy](compatibility.md#reference-tracks). Compare stock releases before updating expectations. Open a follow-up issue for each difference and rerun affected cases. Publish gaps and recovery steps with the tested build. The seventh milestone proves one upgrade, then repeat that process for each new target.
 
 ## Carry forward behavior, retire obsolete instructions
 

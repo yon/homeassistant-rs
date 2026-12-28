@@ -2,7 +2,7 @@
 
 Run an existing home locally, manage it through APIs and MCP, and keep the official Home Assistant dashboard working. Rust lets us encode rules in types, isolate side effects and measure the cost of running the whole home. For example, the receipt for a light command should never be usable as a report that the light turned on.
 
-**Experimental.** This is a port in progress. The [workspace](Cargo.toml) targets 2026.1.1. The [capability map](docs/architecture/capabilities.md) compares 36 capabilities with Home Assistant Core 2026.12.3. Neither version is certified. Existing Rust crates cover state, events, services, configuration, automations and APIs. The integration path still embeds Python. The release design requires a separate supervised process for every Python integration.
+**Experimental.** This is a port in progress. The [workspace](Cargo.toml) and vendored Core still target 2026.1.1. The [capability map](docs/architecture/capabilities.md) compares 36 capabilities with Home Assistant Core 2026.12.4, the [stable reference for the restart](docs/compatibility.md#reference-tracks). Neither version is certified. Existing Rust crates cover state, events, services, configuration, automations and APIs. The integration path still embeds Python. The release design requires a separate supervised process for every Python integration.
 
 ## Where to start
 

@@ -22,12 +22,12 @@ The [workspace](https://github.com/yon/homeassistant-rs/blob/cf38e88/Cargo.toml#
 | Python tests can use a [separate Rust instance](https://github.com/yon/homeassistant-rs/blob/cf38e88/crates/ha-py-ext/src/extension/py_home_assistant.rs#L99) or [fall back to Python](https://github.com/yon/homeassistant-rs/blob/cf38e88/tests/ha_compat/run_tests.py#L1074). | The [extension](https://github.com/yon/homeassistant-rs/blob/cf38e88/crates/ha-py-ext/src/extension/py_event_bus.rs#L87) registers listeners. The [server bridge](https://github.com/yon/homeassistant-rs/blob/cf38e88/crates/ha-py-bridge/src/py_bridge/wrappers/bus.rs#L72) returns a dummy unsubscribe function. |
 | [Login](https://github.com/yon/homeassistant-rs/blob/cf38e88/crates/ha-api/src/auth.rs#L135) and [WebSocket authentication](https://github.com/yon/homeassistant-rs/blob/cf38e88/crates/ha-api/src/websocket/connection.rs#L221) accept unchecked credentials. [Recorder](https://github.com/yon/homeassistant-rs/blob/cf38e88/crates/ha-recorder/src/lib.rs) is empty. | A working screen proves neither access control nor recoverable history. |
 
-**Restart target, December 28, 2026.** Start with [HA 2026.12.3](https://github.com/home-assistant/core/releases/tag/2026.12.3)
-and its unmodified frontend. Preserve existing configurations, integrations, automations and data.
+**Restart target, December 28, 2026.** Start with [HA 2026.12.4](https://github.com/home-assistant/core/releases/tag/2026.12.4)
+and its unmodified frontend. Use the [stable pin](../compatibility.md#reference-tracks) in a separate environment. Preserve existing configurations, integrations, automations and data.
 Make APIs and the Model Context Protocol (MCP) primary management interfaces. The home must work locally without an agent.
 Encode rules once in Rust types and pure functions. Measure both runtime cost and the work to keep up with HA.
 
-Before running strict tests or building a worker, prove a compatible runtime in a clean environment. [HA 2026.12.3 requires Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.3/pyproject.toml#L24). The [workspace](../../Cargo.toml) requests PyO3 0.22. The local resolution, [0.22.6, supports through Python 3.13](https://github.com/PyO3/pyo3/blob/v0.22.6/pyo3-ffi/build.rs#L21). Record the actual resolution on each build. Evaluate a compatible test binding or a thin process client. The server must not depend on either.
+Before running strict tests or building a worker, prove a compatible runtime in a clean environment. [HA 2026.12.4 requires Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.4/pyproject.toml#L24). The [workspace](../../Cargo.toml) requests PyO3 0.22. The local resolution, [0.22.6, supports through Python 3.13](https://github.com/PyO3/pyo3/blob/v0.22.6/pyo3-ffi/build.rs#L21). Record the actual resolution on each build. Evaluate a compatible test binding or a thin process client. The server must not depend on either.
 
 The [project rules](../../AGENTS.md) govern changes. The [capability map](capabilities.md)
 compares upstream behavior with proposed implementations. The [roadmap](../roadmap.md) sets delivery order.
@@ -56,8 +56,8 @@ flowchart LR
 
 ## Contract
 
-**Example: one light.** Resolve profiles and capabilities first. [Zero brightness means off](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/light/services.py#L44).
-Match [HA brightness normalization](https://github.com/home-assistant/core/blob/2026.12.3/homeassistant/components/light/const.py#L153): clamp integer brightness to 0 through 255 before constructing the intent. Leave omitted brightness unspecified. The proposed Rust interface keeps commands, receipts and observations distinct.
+**Example: one light.** Resolve profiles and capabilities first. [Zero brightness means off](https://github.com/home-assistant/core/blob/2026.12.4/homeassistant/components/light/services.py#L44).
+Match [HA brightness normalization](https://github.com/home-assistant/core/blob/2026.12.4/homeassistant/components/light/const.py#L153): clamp integer brightness to 0 through 255 before constructing the intent. Leave omitted brightness unspecified. The proposed Rust interface keeps commands, receipts and observations distinct.
 
 ```rust
 enum LightIntent { Off, On { brightness: Option<NonZeroU8> } }

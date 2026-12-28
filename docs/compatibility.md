@@ -11,9 +11,31 @@ We want to know whether the port did what the household asked. A light can appea
 
 Source review at [cf38e88](https://github.com/yon/homeassistant-rs/tree/cf38e88940dc7097661bec4113311cf35874cb96). These are code paths, not test results.
 
-- The [workspace](../Cargo.toml) targets Home Assistant (HA) 2026.1.1. The [capability map](architecture/capabilities.md) compares against 2026.12.3. Neither version is a claim of support.
+- The [workspace](../Cargo.toml) and [vendored Core](https://github.com/home-assistant/core/tree/b8f23bb388c5df4a98ddef143d28f25fb4981711) still target Home Assistant (HA) 2026.1.1. The legacy comparison and Python suites do not establish compatibility with the restart reference.
 - [Continuous integration (CI)](../.github/workflows/ci.yml) installs Python HA for compatibility tests. The [suite runner](../tests/ha_compat/run_tests.py) and [patching runner](../tests/ha_compat/run_ha_tests.py) can continue without Rust. A [Python fixture](../tests/ha_compat/conftest.py) builds the state dictionary itself. Treat these results as mixed.
 - The [extension](../crates/ha-py-ext/src/extension/py_event_bus.rs) registers listeners. The [server's embedded Python bridge](../crates/ha-py-bridge/src/py_bridge/wrappers/bus.rs) ignores the listener and returns a dummy unsubscribe function. An extension pass says nothing about server delivery.
+
+## Reference tracks
+
+The [capability map](architecture/capabilities.md) uses **stable**: [HA Core 2026.12.4](https://github.com/home-assistant/core/releases/tag/2026.12.4), commit [`cd52891c1d391d0dcb625381e3a9462a06baab25`](https://github.com/home-assistant/core/tree/cd52891c1d391d0dcb625381e3a9462a06baab25). Use [Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.4/pyproject.toml#L24) and the [unmodified frontend 20261125.7](https://github.com/home-assistant/core/blob/2026.12.4/homeassistant/components/frontend/manifest.json). Record the exact interpreter, dependencies and test inventory for each run. Selecting a reference does not certify support.
+
+| Track | What to run | What it decides |
+| --- | --- | --- |
+| stable | Run required cases against the reviewed release pin on every change. | Only stable can qualify a release. A newer tag never changes expectations automatically. |
+| next | Compare each new beta, release candidate and stable release, including patches, with stable. Pin both stock builds and replay the same inputs separately. | Identify changes before promotion. A prerelease cannot replace stable. |
+| dev | Resolve upstream `dev` to an exact commit for each nightly probe. | Report early warnings separately. They do not change stable expectations or block a stable pass. |
+
+Before promoting a final release, review stock differences, security changes, permissions, migrations and test coverage. Update Core, Python, frontend, dependencies, fixtures and source links together in a reviewed change. Rerun affected Rust cases against the new stock results. Keep prior evidence tied to its original pin. Never generate expectations from Rust.
+
+**Pending:** The [stock reference task](https://github.com/yon/homeassistant-rs/issues/93) will add `reference/manifest.json` and `make reference-check`. Until then, verify the pins directly. That check will verify reference metadata and run the unchanged state dictionary test. It cannot certify Rust behavior.
+
+### What changed in 2026.12.4
+
+The [upstream comparison from 2026.12.3 to 2026.12.4](https://github.com/home-assistant/core/compare/2026.12.3...2026.12.4) covers 30 commits and 70 files. The Python minimum, frontend pin, core light normalization and proposed state dictionary test are unchanged. This is a source comparison. Capture fresh stock results before using the new reference.
+
+- **Lights:** Check that changing only brightness preserves a LIFX firmware effect. Test a SmartThings color light without level control and an MQTT JSON light with color modes configured through the UI.
+- **Workers:** Exercise Hue pairing while waiting for the link button. Verify the bridge connection closes after a successful unload.
+- **Dependencies:** Refresh the [integration pins](https://github.com/home-assistant/core/blob/2026.12.4/requirements_all.txt). The [upstream pytest package](https://github.com/home-assistant/core/blob/2026.12.4/packages/pytest-homeassistant/pyproject.toml) now requires three Bluetooth packages even without the Bluetooth extra. Keep that stock environment out of strict runs.
 
 ## Target contract
 
@@ -49,7 +71,7 @@ Keep tests requiring Python Core outside candidate lanes. Label them mixed or bl
 
 ## Acceptance scenarios
 
-First proposed strict case: [`tests/test_core.py::test_state_as_dict`](https://github.com/home-assistant/core/blob/88cf139e2cae5a6b00e7c4ee747b0cf28178b572/tests/test_core.py#L1068). It has no parameters. Preserve the full dictionary, read-only wrappers and repeated-call identity checks. Confirm collection and a passing stock run before freezing the case. If it cannot run unchanged without Core, record it as blocked.
+First proposed strict case: [`tests/test_core.py::test_state_as_dict`](https://github.com/home-assistant/core/blob/cd52891c1d391d0dcb625381e3a9462a06baab25/tests/test_core.py#L1068). It has no parameters. Preserve the full dictionary, read-only wrappers and repeated-call identity checks. Confirm collection and a passing stock run before freezing the case. If it cannot run unchanged without Core, record it as blocked.
 
 | Exercise | Required observation |
 | --- | --- |
@@ -64,7 +86,6 @@ First proposed strict case: [`tests/test_core.py::test_state_as_dict`](https://g
 
 ## Keeping support current
 
-- **Every change:** run required cases against one pinned release. Generate support by workflow and integration from the evidence. Keep failures, mixed results and untested entries visible. Require every critical household workflow independently of any percentage.
-- **Nightly:** separate development probes from supported-release regressions. Give each new difference a reproducer and owner. Review security changes immediately.
-- **Each beta and stable release:** compare old and new stock first. Review changes to cases, permissions, protocols and migrations. Move Core, Python, frontend, dependencies and fixtures together. Compare Rust with the new reference. Never generate expectations from Rust.
+- **Every change:** report support by workflow and integration from stable evidence. Keep failures, mixed results and untested entries visible. Require every critical household workflow independently of any percentage.
+- **Across [reference tracks](#reference-tracks):** give each new difference a reproducer and owner. Review security changes immediately.
 - **Before release:** verify setup, updates, applicable actions, recovery and unload against a dated integration list. Keep untested entries in the denominator. Measure equal completed work, including every worker, missed actions, latency and memory. Publish the exact pins, gaps, upgrade effort and tested rollback instructions. Keep the last working build and backup until recovery passes.
