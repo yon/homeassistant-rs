@@ -35,10 +35,8 @@ No second controller, dashboard fork, silent Python Core fallback or claim of un
 
 ## Release criteria
 
-Before qualifying a release, publish the dated device and workflow list, host, workload, failure cases and soak conditions. Establish a repeatable stock baseline. Agree on hard limits for total memory including workers, tail latency to observation, reliability and coverage before scoring the Rust build. Missing thresholds or a missed limit block release. A required household workflow cannot be averaged away.
+1. Measure stock Home Assistant first. Publish the dated device and workflow list, host, workload, failure cases, soak conditions and variation across repeated runs.
+2. Before scoring Rust, record the owner's agreed limits for total memory including workers, time to device observation at the 99th percentile, reliability and integration coverage. Use the same profile and completed work for both systems.
+3. Block release if any limit is missing or missed, or if any required household workflow fails. A high overall score cannot offset a failed workflow.
 
-## Open questions
-
-The [original design](https://github.com/yon/homeassistant-rs/blob/cf38e88/docs/architecture.md#success-criteria) proposed 50% less memory, 90% of popular integrations and seven crash-free days. No reproducible baseline or fixed popularity list accompanied those targets.
-
-[NEEDS CLARIFICATION: Are those three figures mandatory minimums? | recommended: Measure stock first, then agree on release limits before scoring Rust. Keep reporting the historical targets for comparison.]
+Report the [original targets](https://github.com/yon/homeassistant-rs/blob/cf38e88/docs/architecture.md#success-criteria) alongside the results for comparison: 50% less memory, 90% coverage of popular integrations and seven crash-free days. These figures are not mandatory minimums. The original plan lacked a reproducible baseline and a fixed popularity list.
