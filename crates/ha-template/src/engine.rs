@@ -490,13 +490,13 @@ mod tests {
             engine
                 .render("{{ is_state('light.living_room', 'on') }}")
                 .unwrap(),
-            "true"
+            "True"
         );
         assert_eq!(
             engine
                 .render("{{ is_state('light.living_room', 'off') }}")
                 .unwrap(),
-            "false"
+            "False"
         );
     }
 
@@ -516,13 +516,13 @@ mod tests {
             engine
                 .render("{{ has_value('light.living_room') }}")
                 .unwrap(),
-            "true"
+            "True"
         );
         assert_eq!(
             engine
                 .render("{{ has_value('nonexistent.entity') }}")
                 .unwrap(),
-            "false"
+            "False"
         );
     }
 
@@ -643,8 +643,8 @@ mod tests {
     #[test]
     fn test_is_number() {
         let engine = make_test_engine();
-        assert_eq!(engine.render("{{ 42 is number }}").unwrap(), "true");
-        assert_eq!(engine.render("{{ 'hello' is number }}").unwrap(), "false");
+        assert_eq!(engine.render("{{ 42 is number }}").unwrap(), "True");
+        assert_eq!(engine.render("{{ 'hello' is number }}").unwrap(), "False");
     }
 
     #[test]
@@ -653,7 +653,7 @@ mod tests {
         let result = engine
             .render_with_context("{{ x is defined }}", serde_json::json!({"x": 1}))
             .unwrap();
-        assert_eq!(result, "true");
+        assert_eq!(result, "True");
     }
 
     // ==================== Integration Tests ====================
