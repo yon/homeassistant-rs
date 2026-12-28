@@ -941,7 +941,7 @@ impl PyEntityRegistry {
         // Collect entries, preserves IndexMap insertion order
         let entries: Vec<_> = self
             .inner
-            .deleted_iter()  // Now returns Vec, preserves IndexMap insertion order
+            .deleted_iter() // Now returns Vec, preserves IndexMap insertion order
             .into_iter()
             .map(|entry| {
                 let key = (

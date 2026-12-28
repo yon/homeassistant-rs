@@ -184,7 +184,7 @@ pub async fn handle_socket(socket: WebSocket, state: AppState) {
 
     // Cleanup subscriptions
     let subscriptions = conn.subscriptions.read().await;
-    for (_, cancel_tx) in subscriptions.iter() {
+    for cancel_tx in subscriptions.values() {
         let _ = cancel_tx.send(());
     }
     drop(subscriptions);
