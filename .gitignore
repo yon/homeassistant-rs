@@ -46,3 +46,8 @@ tests/comparison/ha-config/
 
 # Local-only documentation
 CODEBASE_ASSESSMENT.md
+
+# Disposable reference outputs
+/reference-result.json
+/reference-candidate.lock
+/reference-candidate.json

@@ -1,0 +1,10 @@
+{
+  "core": "2026.12.4",
+  "commit": "cd52891c1d391d0dcb625381e3a9462a06baab25",
+  "frontend": "20261125.7",
+  "python": "3.14.11",
+  "uv": "0.14.0",
+  "test": "tests/test_core.py::test_state_as_dict",
+  "testSha256": "4f3422e8511cc595292bc3fb7df89121a5a4575cc7eb673f781ada286382e3ed",
+  "lockSha256": "7eb344494f0933ba1ed8b214af39dc5229877d73744a142a3c0f4e6032bbd2f7"
+}

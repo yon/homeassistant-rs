@@ -27,7 +27,7 @@ The [capability map](architecture/capabilities.md) uses **stable**: [HA Core 202
 
 Before promoting a final release, review stock differences, security changes, permissions, migrations and test coverage. Update Core, Python, frontend, dependencies, fixtures and source links together in a reviewed change. Rerun affected Rust cases against the new stock results. Keep prior evidence tied to its original pin. Never generate expectations from Rust.
 
-**Pending:** The [stock reference task](https://github.com/yon/homeassistant-rs/issues/93) will add `reference/manifest.json` and `make reference-check`. Until then, verify the pins directly. That check will verify reference metadata and run the unchanged state dictionary test. It cannot certify Rust behavior.
+Run `make reference-check` to [verify the reviewed inputs](../reference/README.md) and execute the unchanged state dictionary test. The result describes stock HA only.
 
 ### What changed in 2026.12.4
 
