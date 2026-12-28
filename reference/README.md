@@ -19,6 +19,8 @@ never a test of Rust, light control or the legacy Python bridge.
 
 ## Reviewing an upgrade
 
+Use `make reference-watch` to [compare releases and development](WATCH.md). The nightly job publishes the same review report.
+
 On a disposable runner, use `bun reference/check.ts --candidate COMMIT` with the
 full upstream commit ID. This resolves the candidate's own constraints and
 produces `reference-candidate.lock` and `reference-candidate.json`. A candidate
