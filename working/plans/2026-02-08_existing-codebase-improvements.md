@@ -1,3 +1,5 @@
+> **Historical record.** The [restart roadmap](../../docs/roadmap.md) replaces this as planning guidance. Use GitHub for current scope and status. Commands and counts below describe earlier work.
+
 # Plan: Existing Codebase Improvements
 
 **Date:** 2026-02-08
