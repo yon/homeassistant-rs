@@ -16,18 +16,20 @@ Start with a light and an independent simulator. The first proof is small enough
 
 ## First demonstration
 
-First [pin and run stock HA](https://github.com/yon/homeassistant-rs/issues/93). Use the [stable reference](compatibility.md#reference-tracks) in a clean environment, separate from the legacy checkout. Before [capturing stock results](https://github.com/yon/homeassistant-rs/issues/74), check that the task, test source and running Core all name the same stable commit. Resolve any mismatch before recording evidence.
+Start the [thin process binding](https://github.com/yon/homeassistant-rs/issues/78) and [test inventory](https://github.com/yon/homeassistant-rs/issues/74) in parallel now. The binding calls Rust from the pinned Python runtime without Python Core. Map behavior to unchanged tests in the [inventory](../reference/inventory.md). Verify that the task, test source and [stock HA](../reference/README.md) all use the same stable commit before validating each case.
 
-Freeze the simulator, inputs, permission cases, expected event order and failure traces independently. Keep observed stock behavior separate from additional Rust guarantees. Never take expected results from either contender.
+Next, establish the [independent checker](https://github.com/yon/homeassistant-rs/issues/76). Use it for the [first strict case](https://github.com/yon/homeassistant-rs/issues/77): run the unchanged state dictionary test with Rust supplying the answer. Breaking Rust serialization must fail the dictionary assertion.
 
-Then build [native control](https://github.com/yon/homeassistant-rs/issues/73) while a separate change establishes the [independent checker](https://github.com/yon/homeassistant-rs/issues/76). Compare [both designs](https://github.com/yon/homeassistant-rs/issues/84) on the same verified workload. The choice covers native light control only. Recheck it with workers in milestone 2, the dashboard and MCP in 3, and an upstream change in 7.
+The [production server check](https://github.com/yon/homeassistant-rs/issues/75) is independent of strict pytest. For [native light control](https://github.com/yon/homeassistant-rs/issues/73), verify the shipping binary without Python Core. Send an authorized command through the API. Have the simulator withhold its report, then send it. Check what the client sees at each step. A denied call must send no command.
+
+Fix the simulator inputs, permissions, expected event order and failure cases independently of either implementation. Compare [both designs](https://github.com/yon/homeassistant-rs/issues/84) on the same verified workload. The choice covers native light control only. Recheck it with workers in milestone 2, the dashboard and MCP in 3, and an upstream change in 7.
 
 ## How to execute
 
 1. Open a milestone. Read the component parent, task, comments, linked changes and blockers. The parent owns one shared contract. A milestone is a delivery target, not a reason to block unrelated work.
 2. Expand later component outcomes into small tasks when their inputs are known. Each task gets a native type, one parent and milestone, a failing example, a demo and a check for each acceptance criterion. Link only real merge prerequisites. Assign at start. Findings need a reproducer before classification as bugs.
-3. Before implementation, capture stock outputs and versioned fixtures independently. Separate changes to the judge from the behavior it checks. Use a simulator and fresh home per run. A task closes on merged evidence. A parent closes when the combined demonstration passes.
-4. Start [comparing releases](https://github.com/yon/homeassistant-rs/issues/95) with the first fixture. Follow the [stable, next and dev policy](compatibility.md#reference-tracks). Compare stock releases before updating expectations. Open a follow-up issue for each difference and rerun affected cases. Publish gaps and recovery steps with the tested build. The seventh milestone proves one upgrade, then repeat that process for each new target.
+3. Pin the tests and fixtures before implementation. Add a targeted stock comparison only where the inventory shows a gap. Record extra Rust safety guarantees separately. Separate changes to the judge from the behavior it checks. Use a fresh home and independent simulator for each device run. A task closes on merged evidence. A parent closes when the combined demonstration passes.
+4. Use the [release comparison](../reference/WATCH.md) to track upstream changes. Follow the [stable, next and dev policy](compatibility.md#reference-tracks). Compare stock releases before updating expectations. Open a follow-up issue for each difference and rerun affected cases. Publish gaps and recovery steps with the tested build. The seventh milestone proves one upgrade, then repeat that process for each new target.
 
 ## Carry forward behavior, retire obsolete instructions
 

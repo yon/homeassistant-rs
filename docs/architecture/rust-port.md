@@ -27,7 +27,7 @@ and its unmodified frontend. Use the [stable pin](../compatibility.md#reference-
 Make APIs and the Model Context Protocol (MCP) primary management interfaces. The home must work locally without an agent.
 Encode rules once in Rust types and pure functions. Measure both runtime cost and the work to keep up with HA.
 
-Before running strict tests or building a worker, prove a compatible runtime in a clean environment. [HA 2026.12.4 requires Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.4/pyproject.toml#L24). The [workspace](../../Cargo.toml) requests PyO3 0.22. The local resolution, [0.22.6, supports through Python 3.13](https://github.com/PyO3/pyo3/blob/v0.22.6/pyo3-ffi/build.rs#L21). Record the actual resolution on each build. Evaluate a compatible test binding or a thin process client. The server must not depend on either.
+Before running strict tests or building a worker, prove a compatible runtime in a clean environment. [HA 2026.12.4 requires Python 3.14.2 or later](https://github.com/home-assistant/core/blob/2026.12.4/pyproject.toml#L24). The [workspace](../../Cargo.toml) requests PyO3 0.22. The local resolution, [0.22.6, supports through Python 3.13](https://github.com/PyO3/pyo3/blob/v0.22.6/pyo3-ffi/build.rs#L21). Record the actual resolution on each build. Use a thin process binding to call Rust from the pinned Python runtime. A missing endpoint must fail the call. Keep the binding and interpreter out of the shipping server.
 
 The [project rules](../../AGENTS.md) govern changes. The [capability map](capabilities.md)
 compares upstream behavior with proposed implementations. The [roadmap](../roadmap.md) sets delivery order.
@@ -128,13 +128,14 @@ An interrupted edit must recover or block conflicting writes as `RecoveryRequire
 
 ## Operability
 
-**Prove one room.** On disposable copies, run stock HA and the candidate separately against the same simulator.
+**Prove one room.** Start with [native light control](../roadmap.md#first-demonstration) against an independent simulator. Then extend the same demonstration on disposable copies.
 Use a native light and two Python domains in distinct processes. Subscribe, fire, unsubscribe synchronously and fire again.
 Expect one callback and verify immediate reads. Kill one worker after the simulator receives a toggle but before its reply.
 Verify one command, uncertainty, a responsive second provider and dashboard, rejection of the old generation and recovery through a public state read.
 
 **[Count only demonstrated behavior](../compatibility.md).** Report stock reference, native Rust, strict upstream pytest and mixed integration results separately.
-Pin Core, frontend, dependencies and exact test cases together. Export unchanged tests and data into a clean environment with thin bindings.
+Pin Core, frontend, dependencies and exact test cases together. Validate the unchanged tests on stock HA, then export them and their data into a clean environment with the thin process binding.
+Add a stock comparison only for a gap in the [test inventory](../../reference/inventory.md).
 Exclude Python Core, including transitive installs, cached imports, dynamic payloads and access to the reference.
 Import guards alone miss retained functions. Fail on fallback, missing operations, empty collection, lost cases or unexpected skips.
 Break the specific Rust operation and require the intended assertion to fail. Python serialization earns no Rust credit for calling Rust ID validation.
