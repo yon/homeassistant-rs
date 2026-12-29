@@ -238,4 +238,5 @@ reference-check: ## Verify the pinned stock HA assertion in a temporary environm
 
 .PHONY: reference-watch
 reference-watch: ## Compare stable HA with new releases and the development branch
+	bun test reference/watch.test.ts
 	bun reference/watch.ts

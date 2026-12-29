@@ -1,6 +1,10 @@
 name: Watch upstream Home Assistant
 
 on:
+  pull_request:
+    paths:
+      - 'reference/**'
+      - '.github/workflows/reference-watch.yml'
   schedule:
     - cron: "23 4 * * *"
   workflow_dispatch:
@@ -19,15 +23,11 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.5.0"
-      - name: Read the reviewed uv version
-        id: pin
-        run: |
-          jq -er '.uv | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | "uv=\(.)"' reference/manifest.json >> "$GITHUB_OUTPUT"
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
-        with:
-          version: ${{ steps.pin.outputs.uv }}
-          enable-cache: false
+      - name: Verify scheduling and container isolation
+        if: github.event_name == 'pull_request'
+        run: bun test reference/watch.test.ts
       - name: Compare stock releases and development
+        if: github.event_name != 'pull_request'
         id: watch
         run: make reference-watch
       - name: Preserve the proposal even if a check fails
