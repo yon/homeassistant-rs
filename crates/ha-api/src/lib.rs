@@ -445,13 +445,23 @@ async fn set_state(
         }
     };
 
-    // Set the state
-    state.state_machine.set(
-        entity,
-        &request.state,
-        request.attributes.clone(),
-        Context::new(),
-    );
+    state
+        .state_machine
+        .try_set(
+            entity,
+            request.state,
+            request.attributes,
+            Context::new(),
+            false,
+        )
+        .map_err(|error| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(ErrorResponse {
+                    message: error.to_string(),
+                }),
+            )
+        })?;
 
     // Return the new state
     match state.state_machine.get(&entity_id) {
@@ -1017,6 +1027,58 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    fn state_write_request(value: &str) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri("/api/states/light.bowl")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                serde_json::json!({ "state": value }).to_string(),
+            ))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn rest_state_write_preserves_255_multibyte_characters() {
+        let state = create_test_state();
+        let store = state.state_machine.clone();
+        let value = "é".repeat(255);
+
+        let response = create_router(state)
+            .oneshot(state_write_request(&value))
+            .await
+            .unwrap();
+
+        assert!(response.status().is_success());
+        assert_eq!(
+            store.get_state("light.bowl").as_deref(),
+            Some(value.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn rest_state_write_rejects_256_ascii_characters_without_changing_snapshot() {
+        let state = create_test_state();
+        let store = state.state_machine.clone();
+        let previous = store.set(
+            "light.bowl".parse().unwrap(),
+            "off",
+            HashMap::new(),
+            Context::new(),
+        );
+
+        let response = create_router(state)
+            .oneshot(state_write_request(&"o".repeat(256)))
+            .await
+            .unwrap();
+
+        let current = store.get("light.bowl").unwrap();
+        assert_eq!(
+            (response.status(), current.as_dict()),
+            (StatusCode::BAD_REQUEST, previous.as_dict())
+        );
     }
 
     #[tokio::test]
