@@ -233,5 +233,6 @@ $(VENV_STAMP):
 
 .PHONY: reference-check
 reference-check: ## Verify the pinned stock HA assertion in a temporary environment
+	rm -f reference-result.json
 	bun test reference/check.test.ts
 	bun reference/check.ts
