@@ -109,6 +109,10 @@ mod tests {
         let from = Some("kWh/100km");
         let to = Some("km/kWh");
         assert_eq!(
+            family.convert_optional_reading(from, to, &json!(40)),
+            Ok(Some(2.5))
+        );
+        assert_eq!(
             family.convert_optional_reading(from, to, &Value::Null),
             Ok(None)
         );
