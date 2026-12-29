@@ -57,7 +57,7 @@ check-all: build test-rust lint ## Run ALL checks (build + test + lint)
 	@echo "All checks passed."
 
 .PHONY: clippy
-clippy: ## Run clippy linter on all crates
+clippy: $(VENV_STAMP) ## Run clippy linter on all crates
 	cargo clippy --workspace --all-targets -- -D warnings
 
 .PHONY: fmt
@@ -69,7 +69,7 @@ fmt-check: ## Check if code is formatted correctly
 	cargo fmt --all -- --check
 
 .PHONY: lint
-lint: fmt-check clippy lint-makefile ## Run all linters
+lint: fmt-check clippy lint-makefile lint-project ## Run all local and CI linters
 
 .PHONY: lint-makefile
 lint-makefile: ## Check Makefile targets are alphabetized within sections
@@ -78,6 +78,12 @@ lint-makefile: ## Check Makefile targets are alphabetized within sections
 	         print "Error: " target " should come before " targets[n] " in section: " section; \
 	         exit 1 } \
 	       n++; targets[n]=target }' $(MAKEFILE_LIST) && echo "Makefile targets are alphabetized"
+
+.PHONY: lint-project
+lint-project: $(VENV_STAMP) ## Check first-party Markdown, Python, workflows, shell, TypeScript and ordering
+	@$(PYTHON) -m pip install --quiet --disable-pip-version-check --no-deps -r scripts/lint-requirements.txt
+	@bun test scripts/lint-project.test.ts
+	@bun scripts/lint-project.ts "$(VENV_BIN)"
 
 ##@ Development
 
@@ -172,7 +178,8 @@ test-compare: ## Run API comparison tests against Python HA (requires Docker)
 	$(MAKE) -f tests/Makefile compare
 
 .PHONY: test-ha-compat
-test-ha-compat: verify-python ## Run HA test suite with Rust extension
+test-ha-compat: verify-python ## Verify the complete mixed HA suite
+	$(PYTHON) -m unittest discover -s tests/ha_compat -p test_completion.py
 	$(PYTHON) tests/ha_compat/run_tests.py --all -v
 
 .PHONY: test-integration

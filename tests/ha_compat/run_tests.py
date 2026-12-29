@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Run Home Assistant compatibility tests.
+"""Run mixed Home Assistant compatibility tests.
 
-This script runs HA's own tests for components we've implemented in Rust,
-with our Rust extension monkey-patched in place of Python implementations.
+These tests can use Python Core and do not certify Rust parity.
 
 Usage:
     python run_tests.py                    # Run all compatible tests
@@ -17,7 +16,12 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 # Test categories mapped to pytest patterns
 # Organized by component we've implemented in Rust
@@ -997,6 +1001,51 @@ def load_rust_conftest():
     return rust_conftest
 
 
+class FullSuite:
+    """Check expanded pytest IDs against the reviewed HA 2026.1.1 inventory."""
+
+    def __init__(self) -> None:
+        self.deselected = 0
+        self.unsuccessful = 0
+        self.passed: Counter[tuple[str, str]] = Counter()
+
+    def complete(self) -> bool:
+        cases = Path(__file__).with_name("expected_cases.txt").read_text().splitlines()
+        expected = Counter(
+            (case, phase) for case in cases for phase in ("setup", "call", "teardown")
+        )
+        if len(cases) != 654 or len(set(cases)) != len(cases):
+            print("Expected 654 distinct mixed HA case IDs in expected_cases.txt", file=sys.stderr)
+            return False
+        if not self.deselected and not self.unsuccessful and self.passed == expected:
+            print(f"Mixed HA suite: {len(cases)} verified completions")
+            return True
+
+        missing = expected - self.passed
+        extra = self.passed - expected
+        sys.stdout.flush()
+        print(
+            f"Incomplete mixed HA suite: {self.deselected} deselected, "
+            f"{self.unsuccessful} unsuccessful phases, "
+            f"{missing.total()} missing phases, {extra.total()} unexpected or repeated phases",
+            file=sys.stderr,
+        )
+        if missing:
+            print("First missing:", next(iter(missing)), file=sys.stderr)
+        if extra:
+            print("First unexpected or repeated:", next(iter(extra)), file=sys.stderr)
+        return False
+
+    def pytest_deselected(self, items: list["pytest.Item"]) -> None:
+        self.deselected += len(items)
+
+    def pytest_runtest_logreport(self, report: "pytest.TestReport") -> None:
+        if report.passed and not hasattr(report, "wasxfail"):
+            self.passed[report.nodeid, report.when] += 1
+        else:
+            self.unsuccessful += 1
+
+
 def run_tests(categories: list[str] | None = None, verbose: bool = False) -> int:
     """Run the compatibility tests against Rust implementations.
 
@@ -1064,14 +1113,14 @@ def run_tests(categories: list[str] | None = None, verbose: bool = False) -> int
     # This must be done AFTER setting up sys.path
     rust_conftest = load_rust_conftest()
 
+    print(f"Running mixed HA compatibility suite ({len(patterns)} patterns)")
     if rust_conftest._rust_available:
-        print(f"Running {len(patterns)} tests against Rust extension...")
         print("=" * 60)
         print("  Rust components ENABLED via ha_core_rs")
         print("  Core types (State, Event, Context) are Rust-backed")
         print("=" * 60)
     else:
-        print(f"Running {len(patterns)} tests (Rust NOT available, using Python)...")
+        print("Rust NOT available, using Python")
     print("")
 
     # Change to ha-core directory for test discovery
@@ -1092,8 +1141,13 @@ def run_tests(categories: list[str] | None = None, verbose: bool = False) -> int
         for pattern in patterns:
             pytest_args.append(f"tests/{pattern}")
 
-        # Run pytest with our conftest as a plugin
-        exit_code = pytest.main(pytest_args, plugins=[rust_conftest])
+        plugins = [rust_conftest]
+        suite = None if categories else FullSuite()
+        if suite is not None:
+            plugins.append(suite)
+        exit_code = pytest.main(pytest_args, plugins=plugins)
+        if exit_code == pytest.ExitCode.OK and suite is not None and not suite.complete():
+            return 1
         return exit_code
     finally:
         os.chdir(original_cwd)
