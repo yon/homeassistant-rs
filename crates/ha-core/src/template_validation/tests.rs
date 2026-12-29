@@ -755,3 +755,50 @@ fn a_url_authority_with_a_unicode_delimiter_cannot_produce_an_outcome() {
         text("https://example.test／path"),
     ));
 }
+
+fn expect_url_request_error(url: &str) {
+    let request = validate(preview(), json!({"kind":"url"}), text(url));
+    let request: Request = serde_json::from_value(request).expect("URL matches the request wire");
+    let outcome = execute(request);
+    assert!(
+        matches!(outcome, Err(RequestError::Invalid(_))),
+        "URL parser should reject {url}: {outcome:?}"
+    );
+}
+
+#[test]
+fn a_url_with_an_invalid_bracketed_host_is_a_request_error() {
+    expect_url_request_error("https://[bad]");
+}
+
+#[test]
+fn a_url_with_an_unclosed_host_bracket_is_a_request_error() {
+    expect_url_request_error("https://[::1");
+}
+
+#[test]
+fn a_url_with_a_closing_host_bracket_only_is_a_request_error() {
+    expect_url_request_error("https://::1]");
+}
+
+#[test]
+fn a_url_with_text_after_the_host_bracket_is_a_request_error() {
+    expect_url_request_error("https://[::1]garbage");
+}
+
+#[test]
+fn a_bad_port_on_a_valid_bracketed_host_is_an_ordinary_rejection() {
+    let validator = json!({"kind":"url"});
+    let valid = "https://[::1]:80";
+    expect(
+        validate(preview(), validator.clone(), text(valid)),
+        json!({"kind":"string","value":valid}),
+        None,
+    );
+    let invalid = "https://[::1]:no-port";
+    expect(
+        validate(preview(), validator, text(invalid)),
+        json!({"kind":"null"}),
+        Some("Received invalid state: https://[::1]:no-port for entity Test, expected a url"),
+    );
+}

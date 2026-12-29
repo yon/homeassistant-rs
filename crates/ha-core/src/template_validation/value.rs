@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write;
+use std::ops::Deref;
 use std::rc::Rc;
 
 use super::number::{Float, Integer};
+use super::unicode::python_printable;
 use super::{DynamicValue, Input, RequestError};
 
 /// Typed request data. `display` is diagnostic text only.
@@ -22,8 +24,8 @@ pub(super) enum Kind<'a> {
     Float(Float),
     String(&'a str),
     List(Vec<Value<'a>>),
-    Set(Vec<Value<'a>>),
-    Dict(Vec<(Value<'a>, Value<'a>)>),
+    Set(Indexed<'a, Value<'a>>),
+    Dict(Indexed<'a, (Value<'a>, Value<'a>)>),
 }
 
 // Used by identity validation only. Python equality is implemented by same_as.
@@ -48,8 +50,7 @@ impl<'a> Decoder<'a> {
                     .iter()
                     .map(|(key, value)| Ok((self.value(key)?, self.value(value)?)))
                     .collect::<Result<Vec<_>, RequestError>>()?;
-                check_keys(items.iter().map(|(key, _)| key), "dict key")?;
-                Kind::Dict(items)
+                Kind::Dict(Indexed::new(items, |(key, _)| key, "dict key")?)
             }
             DynamicValue::Float(text) => {
                 Kind::Float(Float::parse_wire(text).ok_or_else(|| invalid("float"))?)
@@ -60,9 +61,7 @@ impl<'a> Decoder<'a> {
             DynamicValue::List(items) => Kind::List(self.list(items)?),
             DynamicValue::Null => Kind::Null,
             DynamicValue::Set(items) => {
-                let items = self.list(items)?;
-                check_keys(items.iter(), "set member")?;
-                Kind::Set(items)
+                Kind::Set(Indexed::new(self.list(items)?, |item| item, "set member")?)
             }
             DynamicValue::String(value) => Kind::String(value),
         };
@@ -100,40 +99,84 @@ enum HashKey<'a> {
     String(&'a str),
 }
 
-fn check_keys<'a>(
-    items: impl ExactSizeIterator<Item = &'a Value<'a>>,
-    role: &str,
-) -> Result<(), RequestError> {
-    let mut keys = HashSet::with_capacity(items.len());
-    for value in items {
-        let key = match value.kind() {
+/// Checked keys address the original entries without changing snapshot order.
+pub(super) struct Indexed<'a, T> {
+    ordered: Vec<T>,
+    keys: HashMap<HashKey<'a>, usize>,
+}
+
+impl<T> Deref for Indexed<'_, T> {
+    type Target = [T];
+
+    fn deref(&self) -> &Self::Target {
+        &self.ordered
+    }
+}
+
+impl<T: PartialEq> PartialEq for Indexed<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        // Repeated identity claims still require the same ordered snapshot.
+        self.ordered == other.ordered
+    }
+}
+
+impl<'a, T> Indexed<'a, T> {
+    fn new(
+        ordered: Vec<T>,
+        key_of: impl Fn(&T) -> &Value<'a>,
+        role: &str,
+    ) -> Result<Self, RequestError> {
+        let mut keys = HashMap::with_capacity(ordered.len());
+        for (position, item) in ordered.iter().enumerate() {
+            if HashKey::new(key_of(item), role)?
+                .is_some_and(|key| keys.insert(key, position).is_some())
+            {
+                return Err(RequestError::Invalid(format!("duplicate {role}")));
+            }
+        }
+        Ok(Self { ordered, keys })
+    }
+
+    fn same_entries(&self, other: &Self, mut entry_eq: impl FnMut(&T, &T) -> bool) -> bool {
+        self.len() == other.len()
+            // A NaN without an identity cannot match any entry in another snapshot.
+            && self.keys.len() == self.len()
+            && self.keys.iter().all(|(key, &left)| {
+                key_probe(other.keys.get(key))
+                    .is_some_and(|&right| entry_eq(&self[left], &other[right]))
+            })
+    }
+}
+
+impl<'a> HashKey<'a> {
+    fn new(value: &Value<'a>, role: &str) -> Result<Option<Self>, RequestError> {
+        Ok(Some(match value.kind() {
             // Python treats bools, integers and exactly equal floats as the same key.
-            Kind::Bool(flag) => HashKey::Integer(if *flag { "1" } else { "0" }.into()),
+            Kind::Bool(flag) => Self::Integer(if *flag { "1" } else { "0" }.into()),
             Kind::Dict(_) | Kind::List(_) | Kind::Set(_) => {
                 return Err(RequestError::Invalid(format!("unhashable {role}")));
             }
             Kind::Float(float) => {
                 let number = float.value();
                 if number.is_nan() {
-                    let Some(identity) = value.identity else {
-                        continue; // Without a shared identity, NaNs are distinct keys.
-                    };
-                    HashKey::Nan(identity)
+                    return Ok(value.identity.map(Self::Nan));
                 } else if number.fract() == 0.0 {
-                    HashKey::Integer(Integer::truncated(number).text().to_owned().into())
+                    Self::Integer(Integer::truncated(number).text().to_owned().into())
                 } else {
-                    HashKey::Float(number.to_bits())
+                    Self::Float(number.to_bits())
                 }
             }
-            Kind::Int(value) => HashKey::Integer(value.text().into()),
-            Kind::Null => HashKey::Null,
-            Kind::String(text) => HashKey::String(text),
-        };
-        if !keys.insert(key) {
-            return Err(RequestError::Invalid(format!("duplicate {role}")));
-        }
+            Kind::Int(value) => Self::Integer(value.text().to_owned().into()),
+            Kind::Null => Self::Null,
+            Kind::String(text) => Self::String(text),
+        }))
     }
-    Ok(())
+}
+
+pub(super) fn key_probe<T>(result: T) -> T {
+    #[cfg(test)]
+    tests::record_probe();
+    result
 }
 
 impl<'a> Value<'a> {
@@ -177,6 +220,8 @@ impl<'a> Value<'a> {
     }
 
     pub(super) fn same_as(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        tests::record_probe();
         if self.identity.is_some() && self.identity == other.identity {
             return true;
         }
@@ -198,19 +243,9 @@ impl<'a> Value<'a> {
             (Kind::List(lhs), Kind::List(rhs)) => {
                 lhs.len() == rhs.len() && lhs.iter().zip(rhs).all(|(lhs, rhs)| lhs.same_as(rhs))
             }
-            (Kind::Set(lhs), Kind::Set(rhs)) => {
-                lhs.len() == rhs.len()
-                    && lhs
-                        .iter()
-                        .all(|item| rhs.iter().any(|other| item.same_as(other)))
-            }
+            (Kind::Set(lhs), Kind::Set(rhs)) => lhs.same_entries(rhs, |_, _| true),
             (Kind::Dict(lhs), Kind::Dict(rhs)) => {
-                lhs.len() == rhs.len()
-                    && lhs.iter().all(|(key, value)| {
-                        rhs.iter()
-                            .find(|(other, _)| key.same_as(other))
-                            .is_some_and(|(_, other)| value.same_as(other))
-                    })
+                lhs.same_entries(rhs, |(_, value), (_, other)| value.same_as(other))
             }
             _ => false,
         }
@@ -245,7 +280,7 @@ fn quoted(value: &str, text: &mut String) {
                 text.push('\\');
                 text.push(ch);
             }
-            ch if ch.is_ascii_control() || (!ch.is_ascii() && !printable(ch)) => {
+            ch if !python_printable(ch) => {
                 let code = u32::from(ch);
                 let _ = match code {
                     0..=0xff => write!(text, "\\x{code:02x}"),
@@ -259,9 +294,145 @@ fn quoted(value: &str, text: &mut String) {
     text.push(quote);
 }
 
-fn printable(ch: char) -> bool {
-    // String debug formatting leaves combining marks intact after the first scalar.
-    let mut value = String::from(" ");
-    value.push(ch);
-    value.escape_debug().count() == 2
+#[cfg(test)]
+mod tests {
+    use super::{Decoder, DynamicValue, Input};
+    use crate::template_validation::{Decision, EnumRule, Output};
+    use std::cell::Cell;
+
+    thread_local! {
+        static PROBES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn record_probe() {
+        PROBES.set(PROBES.get() + 1);
+    }
+
+    fn input(value: DynamicValue) -> Input {
+        Input {
+            value,
+            display: String::new(),
+            object_id: None,
+        }
+    }
+
+    fn text(value: impl Into<String>) -> Input {
+        input(DynamicValue::String(value.into()))
+    }
+
+    fn float(value: &str) -> Input {
+        input(DynamicValue::Float(value.to_owned()))
+    }
+
+    fn nan(token: &str) -> Input {
+        let mut value = float("nan");
+        value.object_id = Some(token.into());
+        value
+    }
+
+    #[test]
+    fn matching_sets_bound_work_per_member_across_repeated_comparisons() {
+        // Distinct snapshots with the same members in reverse order.
+        const N: usize = 24;
+        const REPEATS: usize = 4;
+        let left = input(DynamicValue::Set(
+            (0..N).map(|i| text(i.to_string())).collect(),
+        ));
+        let right = input(DynamicValue::Set(
+            (0..N).rev().map(|i| text(i.to_string())).collect(),
+        ));
+        let mut decoder = Decoder::default();
+        let left = decoder.value(&left).unwrap();
+        let right = decoder.value(&right).unwrap();
+        PROBES.set(0);
+        for _ in 0..REPEATS {
+            assert!(left.same_as(&right));
+        }
+        let probes = PROBES.get();
+        assert!(
+            (REPEATS * N..=REPEATS * (1 + N)).contains(&probes),
+            "{probes} set probes"
+        );
+    }
+
+    #[test]
+    fn matching_dicts_bound_work_per_entry_across_repeated_comparisons() {
+        const N: usize = 24;
+        const REPEATS: usize = 4;
+        let entry = |i: usize| (text(i.to_string()), text(format!("value {i}")));
+        let left = input(DynamicValue::Dict((0..N).map(entry).collect()));
+        let right = input(DynamicValue::Dict((0..N).rev().map(entry).collect()));
+        let mut decoder = Decoder::default();
+        let left = decoder.value(&left).unwrap();
+        let right = decoder.value(&right).unwrap();
+        PROBES.set(0);
+        for _ in 0..REPEATS {
+            assert!(left.same_as(&right));
+        }
+        // Include one recursive value comparison per entry.
+        let probes = PROBES.get();
+        assert!(
+            (REPEATS * (1 + N)..=REPEATS * (1 + 2 * N)).contains(&probes),
+            "{probes} dict probes"
+        );
+    }
+
+    #[test]
+    fn dict_equality_pairs_values_by_python_key_without_reordering_display() {
+        let left = input(DynamicValue::Dict(vec![
+            (input(DynamicValue::Bool(true)), text("one")),
+            (text("z"), text("last")),
+        ]));
+        let right = input(DynamicValue::Dict(vec![
+            (text("z"), text("last")),
+            (float("1.0"), text("one")),
+        ]));
+        let swapped = input(DynamicValue::Dict(vec![
+            (text("z"), text("one")),
+            (float("1.0"), text("last")),
+        ]));
+        let mut decoder = Decoder::default();
+        let left = decoder.value(&left).unwrap();
+        let right = decoder.value(&right).unwrap();
+        let swapped = decoder.value(&swapped).unwrap();
+        assert!(left.same_as(&right));
+        assert!(!left.same_as(&swapped));
+        assert_eq!(left.python_text(), "{True: 'one', 'z': 'last'}");
+        assert_eq!(right.python_text(), "{'z': 'last', 1.0: 'one'}");
+    }
+
+    #[test]
+    fn set_equality_keeps_nan_identity_and_canonical_numeric_keys() {
+        let left = input(DynamicValue::Set(vec![nan("same"), float("-0.0")]));
+        let right = input(DynamicValue::Set(vec![
+            input(DynamicValue::Int("0".into())),
+            nan("same"),
+        ]));
+        let anonymous = input(DynamicValue::Set(vec![float("0.0"), float("nan")]));
+        let mut decoder = Decoder::default();
+        let left = decoder.value(&left).unwrap();
+        let right = decoder.value(&right).unwrap();
+        let anonymous = decoder.value(&anonymous).unwrap();
+        assert!(left.same_as(&right));
+        assert!(!left.same_as(&anonymous));
+        assert!(!anonymous.same_as(&left));
+        assert!(!anonymous.same_as(&anonymous));
+        assert_eq!(left.python_text(), "{nan, -0.0}");
+    }
+
+    #[test]
+    fn enum_lookup_bounds_work_by_catalog_size() {
+        const N: usize = 24;
+        let members: Vec<_> = (0..N).map(|i| format!("choice {i:02}")).collect();
+        let deprecated = members[..N / 2].iter().rev().cloned().collect::<Vec<_>>();
+        let input = text(" CHOICE 23 ");
+        let input = Decoder::default().value(&input).unwrap();
+        PROBES.set(0);
+        let rule = EnumRule::new(&members, &deprecated, None, None).unwrap();
+        assert!(
+            matches!(rule.convert(&input), Decision::Keep(Output::EnumMember(member)) if member == "choice 23")
+        );
+        let probes = PROBES.get();
+        assert!((N..=3 * N).contains(&probes), "{probes} enum probes");
+    }
 }

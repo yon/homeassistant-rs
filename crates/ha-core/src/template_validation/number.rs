@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 
 use super::unicode::decimal_digit;
-use super::{Bounds, NumberKind, Output, RequestError};
+use super::{Bound, Bounds, NumberKind, Output, RequestError};
 
 /// Canonical decimal integer, without a machine-width limit.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,23 +54,29 @@ impl Integer {
                 Ordering::Greater
             });
         }
-        let rhs = Self::truncated(value);
-        let (lhs, rhs) = (self.0.as_str(), rhs.0.as_str());
-        let ordering = match (lhs.strip_prefix('-'), rhs.strip_prefix('-')) {
-            (Some(lhs), Some(rhs)) => magnitude(rhs, lhs),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => magnitude(lhs, rhs),
-        };
-        Some(ordering.then_with(|| {
+        Some(self.compare(&Self::truncated(value)).then_with(|| {
             0.0_f64
                 .partial_cmp(&value.fract())
                 .unwrap_or(Ordering::Equal)
         }))
     }
 
-    fn to_float(&self) -> Option<f64> {
-        self.0.parse().ok()
+    fn compare(&self, other: &Self) -> Ordering {
+        let (lhs, rhs) = (self.0.as_str(), other.0.as_str());
+        match (lhs.strip_prefix('-'), rhs.strip_prefix('-')) {
+            (Some(lhs), Some(rhs)) => magnitude(rhs, lhs),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => magnitude(lhs, rhs),
+        }
+    }
+
+    fn to_float(&self) -> Result<f64, RequestError> {
+        self.0
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or(RequestError::IntegerToFloatOverflow)
     }
 }
 
@@ -182,40 +188,124 @@ pub(super) struct NumberRule {
 #[derive(Debug)]
 enum Range {
     Unbounded,
-    Minimum(f64),
-    Maximum(f64),
-    Inclusive { min: f64, max: f64 },
+    Minimum(Limit),
+    Maximum(Limit),
+    Inclusive { min: Limit, max: Limit },
+}
+
+#[derive(Debug)]
+enum Limit {
+    Integer { exact: Integer, display: f64 },
+    Float(f64),
+}
+
+impl Limit {
+    fn new(bound: Bound) -> Result<Self, RequestError> {
+        Ok(match bound {
+            Bound::Float(value) if value.is_finite() => Self::Float(value),
+            Bound::Float(_) => return Err(invalid_bounds()),
+            Bound::Signed(value) => Self::Integer {
+                exact: Integer(value.to_string()),
+                display: value as f64,
+            },
+            Bound::Unsigned(value) => Self::Integer {
+                exact: Integer(value.to_string()),
+                display: value as f64,
+            },
+        })
+    }
+
+    fn exact(&self) -> Operand<'_> {
+        match self {
+            Self::Float(value) => Operand::Float(*value),
+            Self::Integer { exact, .. } => Operand::Integer(exact),
+        }
+    }
+
+    fn display(&self) -> f64 {
+        // Python's fixed-point formatting rounds integer bounds through a float.
+        match *self {
+            Self::Integer { display, .. } | Self::Float(display) => display,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operand<'a> {
+    Integer(&'a Integer),
+    Float(f64),
+}
+
+impl Operand<'_> {
+    fn compare(self, other: Self) -> Option<Ordering> {
+        match (self, other) {
+            (Self::Integer(lhs), Self::Integer(rhs)) => Some(lhs.compare(rhs)),
+            (Self::Integer(lhs), Self::Float(rhs)) => lhs.compare_float(rhs),
+            (Self::Float(lhs), Self::Integer(rhs)) => rhs.compare_float(lhs).map(Ordering::reverse),
+            (Self::Float(lhs), Self::Float(rhs)) => lhs.partial_cmp(&rhs),
+        }
+    }
+}
+
+fn invalid_bounds() -> RequestError {
+    RequestError::Invalid("invalid numeric bounds".to_owned())
 }
 
 impl NumberRule {
     pub(super) fn new(output: NumberKind, bounds: Bounds) -> Result<Self, RequestError> {
         let range = match bounds {
-            Bounds::Inclusive { min, max } if min.is_finite() && max.is_finite() && min <= max => {
+            Bounds::Inclusive { min, max } => {
+                let (min, max) = (Limit::new(min)?, Limit::new(max)?);
+                if !matches!(
+                    min.exact().compare(max.exact()),
+                    Some(Ordering::Less | Ordering::Equal)
+                ) {
+                    return Err(invalid_bounds());
+                }
                 Range::Inclusive { min, max }
             }
-            Bounds::Maximum { max } if max.is_finite() => Range::Maximum(max),
-            Bounds::Minimum { min } if min.is_finite() => Range::Minimum(min),
+            Bounds::Maximum { max } => Range::Maximum(Limit::new(max)?),
+            Bounds::Minimum { min } => Range::Minimum(Limit::new(min)?),
             Bounds::Unbounded => Range::Unbounded,
-            _ => return Err(RequestError::Invalid("invalid numeric bounds".to_owned())),
         };
         Ok(Self { output, range })
     }
 
     pub(super) fn expected(&self) -> String {
-        match self.range {
+        match &self.range {
             Range::Inclusive { min, max } => {
-                format!("expected a number between {min:.1} and {max:.1}")
+                format!(
+                    "expected a number between {:.1} and {:.1}",
+                    min.display(),
+                    max.display()
+                )
             }
-            Range::Maximum(max) => format!("expected a number less than or equal to {max:.1}"),
-            Range::Minimum(min) => format!("expected a number greater than or equal to {min:.1}"),
+            Range::Maximum(max) => format!(
+                "expected a number less than or equal to {:.1}",
+                max.display()
+            ),
+            Range::Minimum(min) => format!(
+                "expected a number greater than or equal to {:.1}",
+                min.display()
+            ),
             Range::Unbounded => "expected a number".to_owned(),
         }
     }
 
-    fn contains(&self, cmp: impl Fn(f64) -> Option<Ordering>) -> bool {
-        let above = |min| matches!(cmp(min), Some(Ordering::Equal | Ordering::Greater));
-        let below = |max| matches!(cmp(max), Some(Ordering::Equal | Ordering::Less));
-        match self.range {
+    fn contains(&self, value: Operand<'_>) -> bool {
+        let above = |min: &Limit| {
+            matches!(
+                value.compare(min.exact()),
+                Some(Ordering::Equal | Ordering::Greater)
+            )
+        };
+        let below = |max: &Limit| {
+            matches!(
+                value.compare(max.exact()),
+                Some(Ordering::Equal | Ordering::Less)
+            )
+        };
+        match &self.range {
             Range::Inclusive { min, max } => above(min) && below(max),
             Range::Maximum(max) => below(max),
             Range::Minimum(min) => above(min),
@@ -223,13 +313,16 @@ impl NumberRule {
         }
     }
 
-    pub(super) fn integer(&self, input: &Integer) -> Option<Output> {
-        match self.output {
+    pub(super) fn integer(&self, input: &Integer) -> Result<Option<Output>, RequestError> {
+        Ok(match self.output {
             NumberKind::Float => self.float(input.to_float()?),
-            NumberKind::Int => self
-                .contains(|bound| input.compare_float(bound))
-                .then(|| Output::Int(input.0.clone())),
-        }
+            NumberKind::Int => self.keep_integer(input),
+        })
+    }
+
+    fn keep_integer(&self, input: &Integer) -> Option<Output> {
+        self.contains(Operand::Integer(input))
+            .then(|| Output::Int(input.0.clone()))
     }
 
     pub(super) fn float(&self, input: f64) -> Option<Output> {
@@ -238,9 +331,9 @@ impl NumberRule {
         }
         match self.output {
             NumberKind::Float => self
-                .contains(|bound| input.partial_cmp(&bound))
+                .contains(Operand::Float(input))
                 .then(|| Output::Float(format!("{input:?}"))),
-            NumberKind::Int => self.integer(&Integer::truncated(input)),
+            NumberKind::Int => self.keep_integer(&Integer::truncated(input)),
         }
     }
 }
@@ -268,4 +361,94 @@ pub(super) fn parse_numeric_text(text: &str) -> Option<f64> {
         previous_digit = ch.is_ascii_digit();
     }
     ascii.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use crate::template_validation::{execute, Outcome, Request, RequestError};
+
+    fn validate(
+        return_type: &str,
+        bounds: Value,
+        kind: &str,
+        value: &str,
+    ) -> Result<Outcome, RequestError> {
+        let args = json!({
+            "op": "validate",
+            "target": {"kind": "preview", "name": "Test", "attribute": "state"},
+            "validator": {"kind": "number", "return_type": return_type, "bounds": bounds},
+            "input": {"value": {"kind": kind, "value": value}, "display": value},
+        });
+        execute(serde_json::from_value::<Request>(args).expect("numeric wire request"))
+    }
+
+    #[test]
+    fn an_integer_at_the_exact_inclusive_maximum_is_kept() {
+        let bounds = json!({"kind": "inclusive", "min": 0.0, "max": 9_007_199_254_740_993_u64});
+        let kept = validate("int", bounds.clone(), "int", "9007199254740993").unwrap();
+        let rejected = validate("int", bounds, "int", "9007199254740994").unwrap();
+        assert_eq!(kept.result, super::Output::Int("9007199254740993".into()));
+        assert_eq!(kept.diagnostic, None);
+        assert_eq!(rejected.result, super::Output::Null);
+        assert!(rejected.diagnostic.is_some());
+    }
+
+    #[test]
+    fn an_integer_at_the_exact_negative_minimum_is_kept() {
+        let bounds = json!({"kind": "minimum", "min": -9_007_199_254_740_993_i64});
+        let kept = validate("int", bounds.clone(), "int", "-9007199254740993").unwrap();
+        let rejected = validate("int", bounds, "int", "-9007199254740994").unwrap();
+        assert_eq!(kept.result, super::Output::Int("-9007199254740993".into()));
+        assert_eq!(kept.diagnostic, None);
+        assert_eq!(rejected.result, super::Output::Null);
+        assert!(rejected.diagnostic.is_some());
+    }
+
+    #[test]
+    fn a_float_just_above_an_integer_maximum_is_rejected() {
+        let bounds = json!({"kind": "maximum", "max": 9_007_199_254_740_995_u64});
+        let kept = validate("float", bounds.clone(), "float", "9007199254740994.0").unwrap();
+        let rejected = validate("float", bounds, "float", "9007199254740996.0").unwrap();
+        assert_eq!(
+            kept.result,
+            super::Output::Float("9007199254740994.0".into())
+        );
+        assert_eq!(kept.diagnostic, None);
+        assert_eq!(rejected.result, super::Output::Null);
+        assert_eq!(
+            rejected.diagnostic.as_deref(),
+            Some("Received invalid state: 9007199254740996.0 for entity Test, expected a number less than or equal to 9007199254740996.0")
+        );
+    }
+
+    #[test]
+    fn a_reversed_integer_range_is_rejected_even_if_the_bounds_round_to_the_same_float() {
+        let bounds = json!({
+            "kind": "inclusive", "min": 9_007_199_254_740_993_u64, "max": 9_007_199_254_740_992_u64
+        });
+        let error = validate("int", bounds, "int", "9007199254740992").unwrap_err();
+        assert_eq!(
+            error,
+            RequestError::Invalid("invalid numeric bounds".into())
+        );
+    }
+
+    #[test]
+    fn converting_a_huge_integer_to_float_reports_overflow_instead_of_null() {
+        let huge = format!("1{}", "0".repeat(400));
+        let error = validate("float", json!({"kind": "unbounded"}), "int", &huge).unwrap_err();
+        assert_eq!(error.to_string(), "int too large to convert to float");
+    }
+
+    #[test]
+    fn numeric_text_that_parses_as_infinity_is_still_an_ordinary_rejection() {
+        let result = validate("float", json!({"kind": "unbounded"}), "string", "1e400").unwrap();
+        assert_eq!(result.result, super::Output::Null);
+        assert_eq!(
+            result.diagnostic.as_deref(),
+            Some("Received invalid state: 1e400 for entity Test, expected a number")
+        );
+    }
 }

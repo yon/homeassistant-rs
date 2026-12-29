@@ -2,6 +2,7 @@
 
 use crate::{EntityId, STATE_UNAVAILABLE, STATE_UNKNOWN};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashMap;
 use thiserror::Error;
 
 mod number;
@@ -12,7 +13,7 @@ mod value;
 
 use number::{parse_numeric_text, NumberRule};
 use unicode::{nfkc_url_delimiter, python_whitespace};
-use value::{Decoder, Kind, Value};
+use value::{key_probe, Decoder, Kind, Value};
 
 const ON: [&str; 5] = ["1", "true", "yes", "on", "enable"];
 const OFF: [&str; 5] = ["0", "false", "no", "off", "disable"];
@@ -102,20 +103,29 @@ pub enum NumberKind {
     Float,
 }
 
+/// A numeric limit. Integer wire values retain their signed or unsigned precision.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum Bound {
+    Signed(i64),
+    Unsigned(u64),
+    Float(f64),
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Bounds {
     #[default]
     Unbounded,
     Minimum {
-        min: f64,
+        min: Bound,
     },
     Maximum {
-        max: f64,
+        max: Bound,
     },
     Inclusive {
-        min: f64,
-        max: f64,
+        min: Bound,
+        max: Bound,
     },
 }
 
@@ -215,11 +225,13 @@ pub struct Outcome {
 pub enum RequestError {
     #[error("invalid template validator request: {0}")]
     Invalid(String),
+    #[error("int too large to convert to float")]
+    IntegerToFloatOverflow,
 }
 
 struct EnumRule<'a> {
     members: &'a [String],
-    deprecated: &'a [String],
+    catalog: HashMap<&'a str, bool>,
     on: Option<&'a str>,
     off: Option<&'a str>,
 }
@@ -227,26 +239,25 @@ struct EnumRule<'a> {
 impl<'a> EnumRule<'a> {
     fn new(
         members: &'a [String],
-        deprecated: &'a [String],
+        deprecated: &[String],
         on: Option<&str>,
         off: Option<&str>,
     ) -> Result<Self, RequestError> {
         let invalid = || RequestError::Invalid("invalid enum member catalog or mapping".into());
-        if members
-            .iter()
-            .enumerate()
-            .any(|(index, member)| members[..index].contains(member))
-            || deprecated.iter().any(|member| !members.contains(member))
-        {
-            return Err(invalid());
+        let mut catalog = HashMap::with_capacity(members.len());
+        for member in members {
+            if key_probe(catalog.insert(member.as_str(), true)).is_some() {
+                return Err(invalid());
+            }
+        }
+        for member in deprecated {
+            *key_probe(catalog.get_mut(member.as_str())).ok_or_else(invalid)? = false;
         }
         let find = |label: Option<&str>| {
             label
                 .map(|label| {
-                    members
-                        .iter()
-                        .map(String::as_str)
-                        .find(|member| *member == label)
+                    key_probe(catalog.get_key_value(label))
+                        .map(|(&member, _)| member)
                         .ok_or_else(invalid)
                 })
                 .transpose()
@@ -255,22 +266,17 @@ impl<'a> EnumRule<'a> {
         let off = find(off)?.filter(|member| !member.is_empty());
         Ok(Self {
             members,
-            deprecated,
+            catalog,
             on,
             off,
         })
     }
 
     fn convert(&self, input: &Value<'_>) -> Decision {
-        let available = || {
-            self.members
-                .iter()
-                .filter(|member| !self.deprecated.contains(member))
-        };
         if let Kind::String(text) = input.kind() {
             let normalized = normalized(text);
-            if let Some(member) = available().find(|member| **member == normalized) {
-                return Decision::Keep(Output::EnumMember(member.clone()));
+            if let Some(&true) = key_probe(self.catalog.get(normalized.as_str())) {
+                return Decision::Keep(Output::EnumMember(normalized));
             }
         }
         let mapping = match boolean(input, &[], &[]) {
@@ -281,8 +287,11 @@ impl<'a> EnumRule<'a> {
         if let Some(member) = mapping {
             return Decision::Keep(Output::EnumMember(member.to_owned()));
         }
-        let expected = available()
+        let expected = self
+            .members
+            .iter()
             .map(String::as_str)
+            .filter(|member| key_probe(self.catalog.get(member)).copied() == Some(true))
             .chain(self.on.into_iter().flat_map(|_| ON))
             .chain(self.off.into_iter().flat_map(|_| OFF));
         Decision::Reject(one_of(expected))
@@ -383,7 +392,7 @@ impl<'a> Rule<'a> {
                 Decision::Reject(one_of(items.iter().map(|item| item.display)))
             }
             Self::ListOfStrings { none_on_empty } => list_of_strings(input, none_on_empty),
-            Self::Number(rule) => validate_number(&rule, input),
+            Self::Number(rule) => validate_number(&rule, input)?,
             Self::String => stringify(input),
             Self::Url => {
                 let result = if let Kind::String(text) = input.kind() {
@@ -410,14 +419,14 @@ fn list_of_strings(input: &Value<'_>, none_on_empty: bool) -> Decision {
     }
 }
 
-fn validate_number(rule: &NumberRule, input: &Value<'_>) -> Decision {
+fn validate_number(rule: &NumberRule, input: &Value<'_>) -> Result<Decision, RequestError> {
     let result = match input.kind() {
         Kind::Float(value) => rule.float(value.value()),
-        Kind::Int(value) => rule.integer(value),
+        Kind::Int(value) => rule.integer(value)?,
         Kind::String(text) => parse_numeric_text(text).and_then(|value| rule.float(value)),
         _ => None,
     };
-    result.map_or_else(|| Decision::Reject(rule.expected()), Decision::Keep)
+    Ok(result.map_or_else(|| Decision::Reject(rule.expected()), Decision::Keep))
 }
 
 fn stringify(input: &Value<'_>) -> Decision {
@@ -485,43 +494,43 @@ fn url(text: &str) -> Result<Option<&str>, RequestError> {
             "URL authority contains invalid characters under NFKC normalization".into(),
         ));
     }
-    Ok(valid_url_authority(authority).then_some(text))
+    Ok(valid_url_authority(authority)?.then_some(text))
 }
 
-fn valid_url_authority(authority: &str) -> bool {
+fn valid_url_authority(authority: &str) -> Result<bool, RequestError> {
     if authority.is_empty() {
-        return false;
+        return Ok(false);
     }
+    let invalid_bracketed_host =
+        || RequestError::Invalid("URL authority contains an invalid bracketed host".into());
     let host_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
     let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
-        let Some((host, suffix)) = bracketed.split_once(']') else {
-            return false;
-        };
+        let (host, suffix) = bracketed
+            .split_once(']')
+            .ok_or_else(invalid_bracketed_host)?;
         if !valid_bracketed_host(host) {
-            return false;
+            return Err(invalid_bracketed_host());
         }
-        let Some(port) = suffix
+        let port = suffix
             .strip_prefix(':')
             .or_else(|| suffix.is_empty().then_some(""))
-        else {
-            return false;
-        };
+            .ok_or_else(invalid_bracketed_host)?;
         (host, port)
     } else {
         if authority.contains(['[', ']']) {
-            return false;
+            return Err(invalid_bracketed_host());
         }
         host_port.split_once(':').unwrap_or((host_port, ""))
     };
-    !host.chars().any(python_whitespace)
+    Ok(!host.chars().any(python_whitespace)
         && (port.is_empty()
-            || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok()))
+            || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())))
 }
 
 fn valid_bracketed_host(host: &str) -> bool {
-    if let Some(future) = host.strip_prefix('v') {
+    if let Some(future) = host.strip_prefix(['v', 'V']) {
         return future.split_once('.').is_some_and(|(version, address)| {
             !version.is_empty()
                 && version.bytes().all(|b| b.is_ascii_hexdigit())
@@ -618,7 +627,8 @@ fn diagnostic(target: Target, display: &str, expected: String) -> String {
 /// Run a template validation or identifier decision without I/O.
 ///
 /// # Errors
-/// Returns a request error for malformed typed input or validator configuration.
+/// Returns a request error for malformed typed input, invalid validator configuration,
+/// or an integer that overflows when converted to float.
 pub fn execute(request: Request) -> Result<Outcome, RequestError> {
     match request {
         Request::Validate {
