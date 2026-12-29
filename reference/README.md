@@ -51,10 +51,20 @@ only after the unchanged assertion and every negative control behave as expected
   writable project files or shared mounts. The checker forwards positional
   inputs and records the raw Rust reply before adapting it. It checks collection,
   phases, the value the assertion received and the independent stock observation.
-- Missing binding configuration fails before collection. A missing endpoint and an unexpected Python distribution must fail. The
+- Missing binding configuration fails before collection. A missing endpoint
+  and an unexpected Python distribution must fail. The
   checker rebuilds a disposable Rust copy without `last_reported`. Only a
   failure at the original equality assertion qualifies. A simulated repair
   makes pytest pass and must still fail the raw result check.
+- During pytest, the binding records and refuses `homeassistant` imports.
+  A control catches the import error and continues with a valid Rust reply.
+  The assertion passes, but the recorded attempt disqualifies the run.
+  The isolated image keeps Core out even if this diagnostic fails.
+- The checker allocates seven distinct IDs before the first preflight. Before
+  upload it checks each ID and import record, then matches Rust receipts to
+  the expected run, build, revision, request and process. If a check
+  fails, preserve the failed evidence separately and rerun the full command.
+  Do not fill gaps from an earlier run.
 - CI uses the base checkout's checker for Rust changes. A checker change runs
   against unchanged Core sources and manifests. Keep these in separate PRs.
   The trusted checkout supplies the Rust adapter. Changing its bytes blocks

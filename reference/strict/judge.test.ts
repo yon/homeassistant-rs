@@ -81,3 +81,45 @@ for (const name of ['strict-result.json', 'reference-result.json']) {
     } finally { rmSync(dir, {recursive:true, force:true}); }
   });
 }
+
+const attempt = (run: string, imports: string[] = [], artifact = 'build') => ({
+  run, imports, instance:run, request:receipt.request, receipt: {...receipt, run, artifact, instance:run},
+});
+const report = {
+  runs: {dependency:'dependency', noBinding:'noBinding', missing:'missing', good:'good',
+    broken:'broken', repaired:'repaired', caught:'caught'},
+  mutant: 'mutant',
+  dependency: {run:'dependency'}, noBinding: {run:'noBinding'}, missing: {run:'missing', imports:[]},
+  good: attempt('good'), broken: attempt('broken', [], 'mutant'), repaired: attempt('repaired', [], 'mutant'),
+  caught: attempt('caught', ['homeassistant']), receipt: attempt('good').receipt,
+};
+
+for (const [reason, change, error] of [
+  ['reused control ID', {broken: attempt('good')}, 'Duplicate run'],
+  ['absent run ID', {missing: {...report.missing, run:undefined}}, 'Missing run'],
+  ['omitted control', {noBinding:undefined}, 'Missing run'],
+  ...(['dependency', 'noBinding', 'missing'] as const).map(name =>
+    [`a Rust receipt on ${name}`, {[name]:{...report[name], receipt:report.good.receipt}}, 'Unexpected receipt'] as const),
+  ['foreign control receipt', {caught: {...report.caught, receipt: report.good.receipt}}, 'Foreign receipt'],
+  ['foreign summary receipt', {receipt:report.broken.receipt}, 'Foreign receipt'],
+  ['a complete replacement control', {caught:attempt('foreign', ['homeassistant'])}, 'Foreign run'],
+  ['a receipt from a different commit', {caught:{...report.caught,
+    receipt:{...report.caught.receipt, revision:'foreign'}}}, 'Foreign receipt'],
+  ['the clean build in a mutation control', {broken:attempt('broken')}, 'Foreign receipt'],
+  ['a different request in a matching run', {repaired:{...report.repaired,
+    receipt:{...report.repaired.receipt, request:'foreign'}}}, 'Foreign receipt'],
+  ['missing import record', {good: {...report.good, imports:undefined}}, 'Unexpected imports'],
+  ['unrecorded fault', {caught: attempt('caught')}, 'Unexpected imports'],
+  ['attempted fallback on a clean run', {good: attempt('good', ['homeassistant'])}, 'Unexpected imports'],
+] as const) test(`publication rejects ${reason}`, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runs-'));
+  function verify(value: unknown) {
+    writeFileSync(join(dir, 'strict-result.json'), JSON.stringify(value));
+    requireReports(dir);
+  }
+  try {
+    writeFileSync(join(dir, 'reference-result.json'), '{}');
+    verify(report);
+    expect(() => verify({...report, ...change})).toThrow(error);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
