@@ -1,0 +1,39 @@
+name: Watch upstream Home Assistant
+
+on:
+  pull_request:
+    paths:
+      - 'reference/**'
+      - '.github/workflows/reference-watch.yml'
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+      - name: Verify scheduling and container isolation
+        if: github.event_name == 'pull_request'
+        run: bun test reference/watch.test.ts
+      - name: Compare stock releases and development
+        if: github.event_name != 'pull_request'
+        id: watch
+        run: make reference-watch
+      - name: Preserve the proposal even if a check fails
+        if: always() && steps.watch.outputs.directory != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: reference-watch
+          path: ${{ steps.watch.outputs.directory }}
+          if-no-files-found: error

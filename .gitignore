@@ -51,3 +51,5 @@ CODEBASE_ASSESSMENT.md
 /reference-result.json
 /reference-candidate.lock
 /reference-candidate.json
+/reference-watch.json
+/reference-watch-locks/
