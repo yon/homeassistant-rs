@@ -46,6 +46,27 @@ export function verifyReport(xml: string, node: string) {
   assert(Object.keys(result).every(key => key.startsWith('@')), 'Unexpected test outcome');
 }
 
+export function runCase(stock: (...args: string[]) => string, report: string, node: string) {
+  // JUnit represents a non-strict XPASS as an ordinary pass. Capture pytest's call reports too.
+  const calls = report + '.calls.json';
+  console.log(stock('-c', `
+import json, pytest, sys
+
+calls = []
+class Recorder:
+    def pytest_runtest_logreport(self, report):
+        if report.when == 'call':
+            calls.append([report.nodeid, report.outcome, hasattr(report, 'wasxfail')])
+
+status = pytest.main(sys.argv[2:], plugins=[Recorder()])
+with open(sys.argv[1], 'w') as output:
+    json.dump(calls, output)
+sys.exit(status)
+`, calls, '-q', `--junitxml=${report}`, node));
+  assert.deepEqual(JSON.parse(read(calls)), [[node, 'passed', false]], 'Expected one ordinary pytest pass, no XFAIL or XPASS');
+  verifyReport(read(report), node);
+}
+
 function check(dir: string, candidate?: string) {
   const commit = candidate ?? pin.commit;
   assert.match(commit, /^[0-9a-f]{40}$/);
@@ -116,8 +137,7 @@ constraint-dependencies = ${JSON.stringify(constraints)}
   const origin = stock('-c', 'import homeassistant.core as ha; print(ha.__file__)');
   assert.equal(origin, `${src}/homeassistant/core.py`);
   const report = join(dir, 'result.xml');
-  console.log(stock('-m', 'pytest', '-q', `--junitxml=${report}`, pin.test));
-  verifyReport(read(report), pin.test);
+  runCase(stock, report, pin.test);
   // A fixed clock and context make the actual stock output comparable across releases.
   const observation = JSON.parse(stock('-c', [
     'from homeassistant.core import State, Context',
