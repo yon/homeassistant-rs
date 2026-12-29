@@ -49,6 +49,7 @@ CODEBASE_ASSESSMENT.md
 
 # Disposable reference outputs
 /reference-result.json
+/strict-result.json
 /reference-candidate.lock
 /reference-candidate.json
 /reference-watch.json

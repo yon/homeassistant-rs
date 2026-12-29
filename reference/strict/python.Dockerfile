@@ -1,0 +1,10 @@
+FROM python:3.14.11-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
+COPY requirements.txt /tmp/requirements.txt
+RUN python -m venv /env && /env/bin/pip install --disable-pip-version-check --require-hashes --only-binary=:all: --no-cache-dir -r /tmp/requirements.txt
+WORKDIR /case
+RUN mkdir -m 0755 tests
+COPY --chmod=0444 binding.py .
+COPY --chmod=0444 test_core.py tests/test_core.py
+USER 65534:65534
+ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
+ENTRYPOINT ["/env/bin/python", "-IB", "binding.py"]

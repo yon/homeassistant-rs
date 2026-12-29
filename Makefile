@@ -258,8 +258,14 @@ $(VENV_STAMP):
 .PHONY: reference-check
 reference-check: ## Verify the pinned stock HA assertion in a temporary environment
 	rm -f reference-result.json
-	bun test reference/check.test.ts
+	bun test reference/check.test.ts reference/strict/judge.test.ts reference/strict/policy.test.ts
 	bun reference/check.ts
+
+.PHONY: reference-strict
+reference-strict: ## Run one unchanged HA assertion against an isolated Rust commit (CANDIDATE=checkout)
+	rm -f strict-result.json
+	$(MAKE) reference-check
+	bun reference/strict/run.ts "$(or $(CANDIDATE),.)"
 
 .PHONY: reference-watch
 reference-watch: ## Compare stable HA with new releases and the development branch

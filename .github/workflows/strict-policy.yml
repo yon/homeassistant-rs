@@ -1,0 +1,30 @@
+name: Strict review policy
+
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  strict-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Separate Rust changes from changes to their checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        shell: bash
+        run: |
+          git init --bare --quiet policy.git
+          cd policy.git
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git config credential.helper '!gh auth git-credential'
+          git fetch --no-tags --no-recurse-submodules --depth=1 --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
+          # Only the trusted base supplies executable content. Never check out the head.
+          git cat-file blob "$BASE_SHA:reference/strict/policy.sh" > "$RUNNER_TEMP/policy.sh"
+          bash "$RUNNER_TEMP/policy.sh" "$BASE_SHA" "$HEAD_SHA"
