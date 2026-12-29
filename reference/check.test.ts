@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runCase, verifyReport } from './check';
+import { runCase, runStockCases, verifyReport } from './check';
 import pin from './manifest.json';
 
 // pytest exits successfully for skips. Verify case identity as well as counts.
@@ -40,6 +40,48 @@ function inScratch(check: (dir: string) => void) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+
+const propertyIds = [
+  'tests/test_core.py::test_state_domain',
+  'tests/test_core.py::test_state_object_id',
+  'tests/test_core.py::test_state_name_if_no_friendly_name_attr',
+  'tests/test_core.py::test_state_name_if_friendly_name_attr',
+];
+
+function stockReports(seen: string[], skip?: string) {
+  return (...args: string[]) => {
+    const node = args.at(-1)!;
+    seen.push(node);
+    const xml = args.find(arg => arg.startsWith('--junitxml='))!.slice('--junitxml='.length);
+    writeFileSync(xml, report.replace('test_state_as_dict', node.split('::')[1]));
+    // A missing call must invalidate even an apparently passing XML report.
+    writeFileSync(`${xml}.calls.json`, JSON.stringify(node === skip ? [] : [[node, 'passed', false]]));
+    return '';
+  };
+}
+
+test('stable runs the dictionary and reports all four State property passes in order', () => {
+  inScratch(dir => {
+    const seen: string[] = [];
+    const result = runStockCases(stockReports(seen), dir);
+    expect(result).toEqual({ test: pin.test, properties: propertyIds });
+    expect(seen).toEqual([pin.test, ...propertyIds]);
+  });
+});
+
+test('stable rejects a missing property call even after the other cases pass', () => {
+  inScratch(dir => {
+    expect(() => runStockCases(stockReports([], propertyIds.at(-1)), dir)).toThrow(/ordinary pytest pass/);
+  });
+});
+
+test('release candidates run and report only the dictionary case', () => {
+  inScratch(dir => {
+    const seen: string[] = [];
+    expect(runStockCases(stockReports(seen), dir, pin.commit)).toEqual({ test: pin.test });
+    expect(seen).toEqual([pin.test]);
+  });
+});
 
 test('a failed prerequisite invalidates the previous stable result', () => {
   inScratch(dir => {

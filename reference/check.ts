@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, readFileSync, renameSync, rmSync, writeFileS
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pin from './manifest.json';
+import { properties } from './strict/properties';
 
 const read = (path: string) => readFileSync(path, 'utf8');
 const hash = (text: string) => new Bun.CryptoHasher('sha256').update(text).digest('hex');
@@ -65,6 +66,16 @@ sys.exit(status)
 `, calls, '-q', `--junitxml=${report}`, node));
   assert.deepEqual(JSON.parse(read(calls)), [[node, 'passed', false]], 'Expected one ordinary pytest pass, no XFAIL or XPASS');
   verifyReport(read(report), node);
+}
+
+export function runStockCases(stock: (...args: string[]) => string, dir: string, candidate?: string) {
+  runCase(stock, join(dir, 'result.xml'), pin.test);
+  if (candidate) return { test: pin.test };
+  const passed = properties.map(({ id }, index) => {
+    runCase(stock, join(dir, `property-${index}.xml`), id);
+    return id;
+  });
+  return { test: pin.test, properties: passed };
 }
 
 function check(dir: string, candidate?: string) {
@@ -136,8 +147,7 @@ constraint-dependencies = ${JSON.stringify(constraints)}
   assert.equal(stock('-c', 'from importlib.metadata import version; print(version("home-assistant-frontend"))'), frontend);
   const origin = stock('-c', 'import homeassistant.core as ha; print(ha.__file__)');
   assert.equal(origin, `${src}/homeassistant/core.py`);
-  const report = join(dir, 'result.xml');
-  runCase(stock, report, pin.test);
+  const cases = runStockCases(stock, dir, candidate);
   // A fixed clock and context make the actual stock output comparable across releases.
   const observation = JSON.parse(stock('-c', [
     'from homeassistant.core import State, Context',
@@ -148,11 +158,11 @@ constraint-dependencies = ${JSON.stringify(constraints)}
   ].join('; ')));
   git('diff', '--exit-code', 'HEAD');
   const result = { track: candidate ? 'candidate' : 'stable', core, commit, frontend,
-    python: pin.python, uv: pin.uv, test: pin.test, testSha256, lockSha256: hash(lock), outcome: 'passed', observation };
+    python: pin.python, uv: pin.uv, ...cases, testSha256, lockSha256: hash(lock), outcome: 'passed', observation };
   const output = candidate ? 'reference-candidate.json' : 'reference-result.json';
   if (candidate) publish('reference-candidate.lock', lock);
   publish(output, `${JSON.stringify(result, null, 2)}\n`);
-  console.log(`Stock HA ${core}: ${pin.test} passed. See ${output}.`);
+  console.log(`Stock HA ${core}: ${[cases.test, ...cases.properties ?? []].join(', ')} passed. See ${output}.`);
 }
 
 if (import.meta.main) {

@@ -2,10 +2,21 @@
 
 Start [#74 (test inventory)](https://github.com/yon/homeassistant-rs/issues/74) with [`tests/test_core.py::test_state_as_dict`](https://github.com/home-assistant/core/blob/cd52891c1d391d0dcb625381e3a9462a06baab25/tests/test_core.py#L1068-L1099). It takes no parameters. It checks the entity ID, state, attributes, context and all three timestamps, including `last_reported`. The outer dictionary, attributes and context must be `ReadOnlyDict` instances. The second call checks equality. The third must return the original object.
 
-**Source inspection only.** The local `tests/test_core.py` digest matches the [2026.12.4 pin](manifest.json). The links below identify definitions, not collected pytest IDs or passing runs. Gaps describe what these assertions leave open.
+## State properties
 
-- **Stock:** [`make reference-check`](README.md) runs that one test against Python Core. The [fixed-context observation](check.ts) is separate. Keep the original test file with the run evidence. The current lock does not guarantee every component fixture will load.
-- **Strict:** [#77 (Rust state dictionary)](https://github.com/yon/homeassistant-rs/issues/77) needs the unchanged assertion without Python Core. Compare raw Rust output with stock and the assertion input. Break Rust serialization and require the dictionary assertion to fail. A missing binding or a helper restoring a missing field must block credit.
+The [four adjacent property tests](https://github.com/home-assistant/core/blob/cd52891c1d391d0dcb625381e3a9462a06baab25/tests/test_core.py#L1586-L1610) in `tests/test_core.py` form one named suite. None takes parameters. The [inventory](strict/properties.ts) pins the full IDs, requests, expected values and assertion lines.
+
+| Test | What Rust supplies |
+| --- | --- |
+| `test_state_domain` | Domain of `some_domain.hello` |
+| `test_state_object_id` | Object ID of `domain.hello` |
+| `test_state_name_if_no_friendly_name_attr` | Display name derived from the object ID |
+| `test_state_name_if_friendly_name_attr` | Explicit display name |
+
+This group does not cover malformed IDs, non-string names, dictionary round trips, or live state changes. For the next group, list every upstream case including parameter IDs, collect and run on stock, then require the same cases and intentional failures against isolated Rust. Record blocked cases explicitly. Keep the earlier cases required. The light and other tables below describe source coverage, not verified runs.
+
+- **Stock:** [`make reference-check`](README.md) runs the dictionary and property tests against Python Core. The [fixed-context observation](check.ts) is separate. Keep the original test file with the run evidence. The current lock does not guarantee every component fixture will load.
+- **Strict:** [#77 (Rust state dictionary)](https://github.com/yon/homeassistant-rs/issues/77) and [#113 (State properties)](https://github.com/yon/homeassistant-rs/issues/113) run without Python Core. Compare raw Rust output with stock and the assertion input. Break Rust serialization and require the dictionary assertion to fail. A missing binding or a helper restoring a missing field must block credit.
 - **Mixed:** Runs where Python Core or a helper can supply the answer earn no Rust credit. Keep them separate from [native server evidence](../docs/compatibility.md#target-contract).
 
 ## Light control and failure

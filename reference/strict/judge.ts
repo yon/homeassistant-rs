@@ -26,8 +26,12 @@ export function checkEvidence(expected: Receipt, stock: unknown,
 
 export function extract(source: string) {
   assert.equal(digest(source), pin.testSha256, 'Wrong test source digest');
-  // Only the reviewed function crosses into the test image. No module imports.
-  const test = source.split('\n').slice(1067, 1099).join('\n') + '\n';
+  // Export only reviewed function bodies. Keep the dictionary assertion at
+  // its original export line and pad the new suite to its upstream lines.
+  const lines = source.split('\n');
+  const test = lines.slice(1067, 1099).join('\n') + '\n';
   assert.equal(digest(test), 'c88ff72f67301805ef2dc4385d40c4735ed889932aec8e8dc90eaec209c03fb1');
-  return test;
+  const suite = lines.slice(1585, 1610).join('\n') + '\n';
+  assert.equal(digest(suite), '233fc44cbe7a76eeddac44ba8f48dabfeed0675092f72c02fb56c2cb266102a8');
+  return test + '\n'.repeat(1586 - test.split('\n').length) + suite;
 }

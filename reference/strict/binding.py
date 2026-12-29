@@ -1,4 +1,4 @@
-"""Fixtures for one exported HA assertion. Only the Rust process serializes state."""
+"""Transport and Python views for the exported State tests."""
 
 import json
 import sys
@@ -23,11 +23,26 @@ class CoreImportGuard:
         return None
 
 
+def exchange(request, **options):
+    print(json.dumps({'request': request}), flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        raise ConnectionError("missing Rust endpoint")
+    return json.loads(line, **options)
+
+
 class State:
-    def __init__(self, entity_id, state, attributes, *, last_changed, last_updated, last_reported):
+    def __init__(self, entity_id, state, attributes=None, *, last_changed=None,
+                 last_updated=None, last_reported=None):
         self.context = SimpleNamespace(id=sys.argv[1], user_id=None)
-        self.args = [entity_id, state, attributes, last_changed, last_updated, last_reported]
+        self.args = [entity_id, state, {} if attributes is None else attributes]
+        self.times = [last_changed, last_updated, last_reported]
         self.cached = None
+
+    def __getattr__(self, field):
+        if field not in ('domain', 'object_id', 'name'):
+            raise AttributeError(field)
+        return exchange([field, *self.args])
 
     def as_dict(self):
         if self.cached is None:
@@ -35,12 +50,9 @@ class State:
                 return [value.year, value.month, value.day, value.hour, value.minute,
                         value.second, value.microsecond]
 
-            print(json.dumps({'request': [*self.args, self.context.id]}, default=clock), flush=True)
-            line = sys.stdin.readline()
-            if not line:
-                raise ConnectionError("missing Rust endpoint")
             # Object identity and Python read-only views belong to the binding.
-            self.cached = json.loads(line, object_hook=MappingProxyType)
+            self.cached = exchange([*self.args, *map(clock, self.times), self.context.id],
+                                   object_hook=MappingProxyType)
         return self.cached
 
 
@@ -55,6 +67,7 @@ class Recorder:
         for item in session.items:
             item.module.datetime = datetime
             item.module.ha = SimpleNamespace(State=State)
+            item.module.EntityStateAttribute = SimpleNamespace(FRIENDLY_NAME="friendly_name")
             item.module.ReadOnlyDict = MappingProxyType
             self.ids.append(item.nodeid)
 
@@ -62,7 +75,11 @@ class Recorder:
     def pytest_runtest_call(self, item):
         # Observe the actual assertion input, even if the adapter repairs a field.
         def observe(frame, event, arg):
-            if frame.f_code is item.obj.__code__ and event == 'return':
+            if event != 'return':
+                return
+            if frame.f_code is State.__getattr__.__code__ and frame.f_back.f_code is item.obj.__code__:
+                self.presented = arg
+            if frame.f_code is item.obj.__code__ and 'as_dict_1' in frame.f_locals:
                 self.presented = json.loads(json.dumps(frame.f_locals.get('as_dict_1'), default=dict))
 
         sys.setprofile(observe)
@@ -84,13 +101,13 @@ if __name__ == '__main__':
     allowed = {'pip', 'pytest', 'pluggy', 'pygments', 'packaging', 'iniconfig'}
     if find_spec('homeassistant') or {d.name.lower() for d in distributions()} - allowed:
         sys.exit('unexpected Python dependency')
-    if sys.argv[2:] != ["--rust-stdio"]:
+    if len(sys.argv) != 4 or sys.argv[2] != "--rust-stdio":
         sys.exit('missing Rust binding before collection')
     guard = CoreImportGuard()
     sys.meta_path.insert(0, guard)
     recorder = Recorder()
     status = pytest.main(['-s', '-p', 'no:terminal', '-p', 'no:cacheprovider',
-                          '--assert=plain', 'tests/test_core.py::test_state_as_dict'], plugins=[recorder])
+                          '--assert=plain', sys.argv[3]], plugins=[recorder])
     print(json.dumps({'ids': recorder.ids, 'phases': recorder.phases, 'presented': recorder.presented,
                       'failure': recorder.failure, 'python': sys.version.split()[0],
                       'imports': guard.attempts}))

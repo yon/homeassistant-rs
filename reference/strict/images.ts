@@ -4,8 +4,19 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pin from '../manifest.json';
 import { digest, extract } from './judge';
+import { propertyFaults, type PropertyFault } from './properties';
 
 const read = (path: string) => readFileSync(join(import.meta.dir, path), 'utf8');
+
+const mutations = {
+  dictionary: ['state.rs', '"last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),', ''],
+  domain: ['entity_id.rs', '        &self.domain\n', `        "${propertyFaults.domain}"\n`],
+  objectId: ['entity_id.rs', '        &self.object_id\n', `        "${propertyFaults.objectId}"\n`],
+  fallbackName: ['state.rs', `Cow::Owned(self.entity_id.object_id().replace('_', " "))`,
+    `Cow::Borrowed("${propertyFaults.fallbackName}")`],
+  friendlyName: ['state.rs', 'Cow::Borrowed(name)', `Cow::Borrowed("${propertyFaults.friendlyName}")`],
+} satisfies Record<'dictionary' | PropertyFault, [string, string, string]>;
+
 function build(dir: string, kind: 'python'|'rust', mutate = false) {
   copyFileSync(join(import.meta.dir, `${kind}.Dockerfile`), join(dir, 'Dockerfile'));
   execFileSync('docker', ['build', ...(mutate ? ['--build-arg', 'MUTANT=1'] : []), '--iidfile', `${dir}.id`, dir], {stdio: 'inherit'});
@@ -37,7 +48,7 @@ export function checkedAdapter(candidate: string) {
 
 // Read only committed Rust sources. The candidate cannot provide a build script,
 // Dockerfile, manifest, test, verdict or dependency resolution.
-export function rustImage(dir: string, repo: string, revision: string, mutate: boolean) {
+export function rustImage(dir: string, repo: string, revision: string, fault?: keyof typeof mutations) {
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], {encoding:'utf8'});
   const root = 'crates/ha-core';
   mkdirSync(dir);
@@ -48,20 +59,23 @@ export function rustImage(dir: string, repo: string, revision: string, mutate: b
   const files = git('ls-tree', '-rz', '--name-only', revision, '--', `${root}/src`, `${root}/examples/state_dict.rs`, `${root}/Cargo.toml`);
   const adapter = 'crates/ha-core/examples/state_dict.rs';
   const trusted = checkedAdapter(git('show', `${revision}:${adapter}`));
-  let mutated = false;
+  const mutation = fault ? mutations[fault] : undefined;
+  let applied = false;
   for (const path of files.split('\0').filter(Boolean)) {
     assert.match(path, /^crates\/ha-core\/(Cargo\.toml|(?:src|examples)\/[\w/]+\.rs)$/);
     let text = path === adapter ? trusted : git('show', `${revision}:${path}`);
     if (path.endsWith('Cargo.toml')) assert.equal(text, read(`../../${path}`));
-    if (mutate && path.endsWith('/src/state.rs')) {
-      const field = '"last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),';
-      assert.equal(text.split(field).length, 2, 'Update the reviewed mutation');
-      text = text.replace(field, '');
-      mutated = true;
+    if (mutation && path === `${root}/src/${mutation[0]}`) {
+      const [, before, after] = mutation;
+      assert.equal(text.split(before).length, 2, `Update the reviewed mutation: ${before}`);
+      text = text.replace(before, after);
+      assert(!applied, 'Repeated mutation target');
+      applied = true;
     }
     mkdirSync(join(dir, path, '..'), {recursive:true});
     writeFileSync(join(dir, path), text);
   }
-  assert.equal(mutated, mutate);
-  return build(dir, 'rust', mutate);
+  assert.equal(applied, Boolean(fault), `Missing mutation target: ${fault}`);
+  writeFileSync(join(dir,root,'examples/state_property.rs'), read('state_property.rs'));
+  return build(dir, 'rust', applied);
 }
