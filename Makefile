@@ -172,7 +172,8 @@ test-compare: ## Run API comparison tests against Python HA (requires Docker)
 	$(MAKE) -f tests/Makefile compare
 
 .PHONY: test-ha-compat
-test-ha-compat: install-dev ## Run HA test suite with Rust extension
+test-ha-compat: verify-python ## Verify the complete mixed HA suite
+	$(PYTHON) -m unittest discover -s tests/ha_compat -p test_completion.py
 	$(PYTHON) tests/ha_compat/run_tests.py --all -v
 
 .PHONY: test-integration
@@ -180,16 +181,32 @@ test-integration: build $(VENV_STAMP) ## Run WebSocket API integration tests (st
 	$(VENV_BIN)/pytest tests/integration/ -v
 
 .PHONY: test-python
-test-python: install-dev ## Run all Python tests (shim + PyO3 extension + bridge)
+test-python: verify-python ## Run all Python tests (shim + PyO3 extension + bridge)
 	$(VENV_BIN)/pytest crates/ha-py-bridge/tests/python/ -v
 	$(VENV_BIN)/pytest crates/ha-py-ext/python/tests/ -v
 
 .PHONY: test-rust
-test-rust: $(VENV_STAMP) ## Run all Rust tests
+test-rust: test-rust-workspace test-rust-bridge ## Run all Rust tests, including the mixed bridge
+
+.PHONY: test-rust-bridge
+test-rust-bridge: verify-python ## Run Rust tests that embed Python and need vendored HA
+	$(RUN_ENV) cargo test -p ha-py-bridge --features py_bridge --lib -- --test-threads=1
+
+.PHONY: test-rust-workspace
+test-rust-workspace: $(VENV_STAMP) ## Run workspace tests without the Python bridge
 	$(RUN_ENV) cargo test --workspace --exclude ha-py-bridge --exclude ha-py-ext
 	$(RUN_ENV) cargo test -p ha-automation --test compat_test
-	$(RUN_ENV) cargo test -p ha-py-bridge --features py_bridge --lib -- --test-threads=1
 	$(RUN_ENV) cargo test -p ha-script --test compat_test
+
+.PHONY: verify-python
+verify-python: install-dev ## Check the actual extension and shim imports before running mixed tests
+	@$(PYTHON) -P -c 'from importlib.machinery import ExtensionFileLoader; \
+		from pathlib import Path; import sys, sysconfig, ha_core_rs, homeassistant.core; \
+		ext = Path(ha_core_rs.__file__).resolve(); shim = Path(homeassistant.core.__file__).resolve(); \
+		print(f"Extension: {ext}\nShim: {shim}"); \
+		(isinstance(ha_core_rs.__loader__, ExtensionFileLoader) and ext.parent == Path(sysconfig.get_path("platlib")).resolve()) or sys.exit("Wrong native extension"); \
+		shim == Path("crates/ha-py-ext/python/homeassistant/core.py").resolve() or sys.exit("Wrong HA shim"); \
+		homeassistant.core.State is ha_core_rs.State or sys.exit("Missing Rust State binding")'
 
 ##@ Utilities
 

@@ -101,82 +101,82 @@ fn test_int_truncates_decimal() {
 #[test]
 fn test_bool_true_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'true' | bool }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 'true' | bool }}").unwrap(), "True");
 }
 
 #[test]
 fn test_bool_false_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'false' | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'false' | bool }}").unwrap(), "False");
 }
 
 #[test]
 fn test_bool_yes_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'yes' | bool }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 'yes' | bool }}").unwrap(), "True");
 }
 
 #[test]
 fn test_bool_no_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'no' | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'no' | bool }}").unwrap(), "False");
 }
 
 #[test]
 fn test_bool_on_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'on' | bool }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 'on' | bool }}").unwrap(), "True");
 }
 
 #[test]
 fn test_bool_off_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'off' | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'off' | bool }}").unwrap(), "False");
 }
 
 #[test]
 fn test_bool_1_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ '1' | bool }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ '1' | bool }}").unwrap(), "True");
 }
 
 #[test]
 fn test_bool_0_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ '0' | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ '0' | bool }}").unwrap(), "False");
 }
 
 #[test]
 fn test_bool_enable_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'enable' | bool }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 'enable' | bool }}").unwrap(), "True");
 }
 
 #[test]
 fn test_bool_disable_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'disable' | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'disable' | bool }}").unwrap(), "False");
 }
 
 #[test]
 fn test_bool_from_integer_nonzero() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 1 | bool }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 1 | bool }}").unwrap(), "True");
 }
 
 #[test]
 fn test_bool_from_integer_zero() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 0 | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 0 | bool }}").unwrap(), "False");
 }
 
 #[test]
 fn test_bool_case_insensitive() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'TRUE' | bool }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 'FALSE' | bool }}").unwrap(), "false");
-    assert_eq!(engine.render("{{ 'Yes' | bool }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 'No' | bool }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'TRUE' | bool }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 'FALSE' | bool }}").unwrap(), "False");
+    assert_eq!(engine.render("{{ 'Yes' | bool }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 'No' | bool }}").unwrap(), "False");
 }
 
 // ==================== is_number filter tests ====================
@@ -184,37 +184,37 @@ fn test_bool_case_insensitive() {
 #[test]
 fn test_is_number_integer() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 42 | is_number }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 42 | is_number }}").unwrap(), "True");
 }
 
 #[test]
 fn test_is_number_float() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 3.14 | is_number }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 3.14 | is_number }}").unwrap(), "True");
 }
 
 #[test]
 fn test_is_number_string_numeric() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ '42' | is_number }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ '42' | is_number }}").unwrap(), "True");
 }
 
 #[test]
 fn test_is_number_string_nonnumeric() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'hello' | is_number }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'hello' | is_number }}").unwrap(), "False");
 }
 
 #[test]
 fn test_is_number_negative() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ -5 | is_number }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ -5 | is_number }}").unwrap(), "True");
 }
 
 #[test]
 fn test_is_number_negative_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ '-5' | is_number }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ '-5' | is_number }}").unwrap(), "True");
 }
 
 // ==================== is_string filter tests ====================
@@ -222,19 +222,19 @@ fn test_is_number_negative_string() {
 #[test]
 fn test_is_string_true() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'hello' | is_string }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ 'hello' | is_string }}").unwrap(), "True");
 }
 
 #[test]
 fn test_is_string_number_false() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 42 | is_string }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 42 | is_string }}").unwrap(), "False");
 }
 
 #[test]
 fn test_is_string_empty() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ '' | is_string }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ '' | is_string }}").unwrap(), "True");
 }
 
 // ==================== is_list filter tests ====================
@@ -248,19 +248,19 @@ fn test_is_list_true() {
             serde_json::json!({"items": [1, 2, 3]}),
         )
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 #[test]
 fn test_is_list_false_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'hello' | is_list }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'hello' | is_list }}").unwrap(), "False");
 }
 
 #[test]
 fn test_is_list_false_number() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 42 | is_list }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 42 | is_list }}").unwrap(), "False");
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn test_is_list_empty() {
     let result = engine
         .render_with_context("{{ items | is_list }}", serde_json::json!({"items": []}))
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 // ==================== is_defined test tests ====================
@@ -280,7 +280,7 @@ fn test_is_defined_true() {
     let result = engine
         .render_with_context("{{ value is defined }}", serde_json::json!({"value": 42}))
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 #[test]
@@ -289,7 +289,7 @@ fn test_is_defined_false() {
     let result = engine
         .render_with_context("{{ missing is defined }}", serde_json::json!({"other": 42}))
         .unwrap();
-    assert_eq!(result, "false");
+    assert_eq!(result, "False");
 }
 
 // ==================== typeof function tests ====================
@@ -399,7 +399,7 @@ fn test_default_filter_not_used() {
 #[test]
 fn test_string_to_number_comparison() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ '42' | int > 10 }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ '42' | int > 10 }}").unwrap(), "True");
 }
 
 #[test]

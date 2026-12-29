@@ -258,26 +258,26 @@ fn test_nested_iif() {
 #[test]
 fn test_and_operator() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ true and true }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ true and false }}").unwrap(), "false");
-    assert_eq!(engine.render("{{ false and true }}").unwrap(), "false");
-    assert_eq!(engine.render("{{ false and false }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ true and true }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ true and false }}").unwrap(), "False");
+    assert_eq!(engine.render("{{ false and true }}").unwrap(), "False");
+    assert_eq!(engine.render("{{ false and false }}").unwrap(), "False");
 }
 
 #[test]
 fn test_or_operator() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ true or true }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ true or false }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ false or true }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ false or false }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ true or true }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ true or false }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ false or true }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ false or false }}").unwrap(), "False");
 }
 
 #[test]
 fn test_not_operator() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ not true }}").unwrap(), "false");
-    assert_eq!(engine.render("{{ not false }}").unwrap(), "true");
+    assert_eq!(engine.render("{{ not true }}").unwrap(), "False");
+    assert_eq!(engine.render("{{ not false }}").unwrap(), "True");
 }
 
 #[test]
@@ -287,7 +287,7 @@ fn test_complex_boolean_expression() {
         engine
             .render("{{ (true and false) or (not false) }}")
             .unwrap(),
-        "true"
+        "True"
     );
 }
 
@@ -296,52 +296,52 @@ fn test_complex_boolean_expression() {
 #[test]
 fn test_equality() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 5 == 5 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 5 == 3 }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 5 == 5 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 5 == 3 }}").unwrap(), "False");
 }
 
 #[test]
 fn test_inequality() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 5 != 3 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 5 != 5 }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 5 != 3 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 5 != 5 }}").unwrap(), "False");
 }
 
 #[test]
 fn test_less_than() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 3 < 5 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 5 < 3 }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 3 < 5 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 5 < 3 }}").unwrap(), "False");
 }
 
 #[test]
 fn test_less_than_or_equal() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 3 <= 5 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 5 <= 5 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 6 <= 5 }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 3 <= 5 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 5 <= 5 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 6 <= 5 }}").unwrap(), "False");
 }
 
 #[test]
 fn test_greater_than() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 5 > 3 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 3 > 5 }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 5 > 3 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 3 > 5 }}").unwrap(), "False");
 }
 
 #[test]
 fn test_greater_than_or_equal() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 5 >= 3 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 5 >= 5 }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 4 >= 5 }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 5 >= 3 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 5 >= 5 }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 4 >= 5 }}").unwrap(), "False");
 }
 
 #[test]
 fn test_string_comparison() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'abc' == 'abc' }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 'abc' == 'def' }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'abc' == 'abc' }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 'abc' == 'def' }}").unwrap(), "False");
 }
 
 // ==================== in operator tests ====================
@@ -349,15 +349,15 @@ fn test_string_comparison() {
 #[test]
 fn test_in_list() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 2 in [1, 2, 3] }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 5 in [1, 2, 3] }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 2 in [1, 2, 3] }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 5 in [1, 2, 3] }}").unwrap(), "False");
 }
 
 #[test]
 fn test_in_string() {
     let engine = setup_engine();
-    assert_eq!(engine.render("{{ 'ell' in 'hello' }}").unwrap(), "true");
-    assert_eq!(engine.render("{{ 'xyz' in 'hello' }}").unwrap(), "false");
+    assert_eq!(engine.render("{{ 'ell' in 'hello' }}").unwrap(), "True");
+    assert_eq!(engine.render("{{ 'xyz' in 'hello' }}").unwrap(), "False");
 }
 
 // ==================== List operations ====================

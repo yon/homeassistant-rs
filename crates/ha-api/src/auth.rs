@@ -194,7 +194,7 @@ impl AuthState {
                 tracing::warn!("exchange_auth_code: code not found");
                 // List all codes for debugging
                 let codes = self.inner.auth_codes.read().await;
-                for (k, _) in codes.iter() {
+                for k in codes.keys() {
                     tracing::info!("  stored code: {}", k);
                 }
                 return None;

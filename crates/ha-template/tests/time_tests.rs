@@ -297,7 +297,7 @@ fn test_datetime_comparison() {
     let result = engine
         .render("{{ now().gt(now().sub(timedelta(hours=1))) }}")
         .unwrap();
-    assert_eq!(result, "true");
+    assert_eq!(result, "True");
 }
 
 #[test]

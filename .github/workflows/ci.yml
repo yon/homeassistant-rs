@@ -47,6 +47,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Read the pinned Home Assistant revision
+        id: core
+        run: |
+          revision=$(git rev-parse --verify HEAD:vendor/ha-core)
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+      - name: Fetch only the integration metadata for the manifest tests
+        uses: actions/checkout@v4
+        with:
+          repository: home-assistant/core
+          ref: ${{ steps.core.outputs.revision }}
+          path: vendor/ha-core
+          persist-credentials: false
+          sparse-checkout: /homeassistant/generated/integrations.json
+          sparse-checkout-cone-mode: false
+
+      - name: Require the pinned manifest
+        run: test -s vendor/ha-core/homeassistant/generated/integrations.json
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -69,8 +88,8 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Run Rust tests
-        run: make test-rust
+      - name: Run workspace tests without the Python bridge
+        run: make test-rust-workspace
 
   test-python:
     runs-on: ubuntu-latest
@@ -109,8 +128,8 @@ jobs:
           make setup-venv
           .venv/bin/pip install -e vendor/ha-core
 
-      - name: Run Python tests
-        run: make test-python
+      - name: Run the mixed Rust bridge and Python tests
+        run: make test-rust-bridge test-python
 
   test-integration:
     runs-on: ubuntu-latest
@@ -184,6 +203,7 @@ jobs:
         run: |
           make setup-venv
           .venv/bin/pip install \
+            pytest-asyncio==1.3.0 \
             pytest-aiohttp==1.1.0 \
             pytest-socket==0.7.0 \
             pytest-unordered==0.7.0 \
@@ -191,8 +211,7 @@ jobs:
             freezegun==1.5.2 \
             requests-mock==1.12.1 \
             respx==0.22.0 \
-            syrupy==5.0.0 \
-            bcrypt==4.3.0
+            syrupy==5.0.0
           .venv/bin/pip install -e vendor/ha-core
 
       - name: Run HA compatibility tests
