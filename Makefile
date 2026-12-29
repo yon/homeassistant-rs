@@ -122,12 +122,15 @@ setup: setup-lint ## Prepare offline lint and enable the Git hook
 	@echo "Pre-commit checks staged files offline. Tests run separately."
 
 .PHONY: setup-lint
-setup-lint: $(VENV_STAMP) ## Install pinned lint tools and cache Rust dependencies
+setup-lint: setup-rust $(VENV_STAMP) ## Install pinned lint tools and cache Rust dependencies
 	@test "$$(bun --version)" = "1.5.0" || { echo "Install Bun 1.5.0"; exit 1; }
 	@$(PYTHON) -m pip install --disable-pip-version-check --no-deps -r scripts/lint-requirements.txt
 	cp scripts/lint-requirements.txt $(VENV)/lint-requirements.txt
-	rustup toolchain install --no-self-update
 	cargo fetch
+
+.PHONY: setup-rust
+setup-rust: ## Install the workspace toolchain and components before any build
+	rustup toolchain install --no-self-update
 
 .PHONY: watch
 watch: ## Watch for changes and rebuild (requires cargo-watch)

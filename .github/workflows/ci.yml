@@ -7,7 +7,9 @@ on:
     branches: [main]
 
 env:
+  CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
+  RUSTUP_AUTO_INSTALL: "0"
 
 jobs:
   lint:
@@ -69,8 +71,8 @@ jobs:
       - name: Require the pinned manifest
         run: test -s vendor/ha-core/homeassistant/generated/integrations.json
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -101,8 +103,8 @@ jobs:
         with:
           submodules: true
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -139,8 +141,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -177,8 +179,8 @@ jobs:
         with:
           submodules: true
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
