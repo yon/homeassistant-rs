@@ -1,5 +1,6 @@
 //! State type representing an entity's current state
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -39,6 +40,14 @@ pub struct State {
 }
 
 impl State {
+    /// Display name for a state with an optional string friendly name.
+    pub fn name(&self) -> Cow<'_, str> {
+        match self.attributes.get("friendly_name").and_then(Value::as_str) {
+            Some(name) if !name.is_empty() => Cow::Borrowed(name),
+            _ => Cow::Owned(self.entity_id.object_id().replace('_', " ")),
+        }
+    }
+
     /// Home Assistant's State dictionary with explicit UTC offsets.
     pub fn as_dict(&self) -> Value {
         self.dictionary("+00:00")
@@ -162,6 +171,26 @@ mod tests {
             last_updated: time,
             last_reported: Some(time),
             context: Context::with_id("01H0D6K3RFJAYAV2093ZW30PCW"),
+        }
+    }
+
+    #[test]
+    fn explicit_names_preserve_whitespace_and_underscores() {
+        let mut state = sample();
+        for name in ["Some Unique Name", "Entrée_北", "  "] {
+            state.attributes.insert("friendly_name".into(), json!(name));
+            assert_eq!(state.name(), name);
+        }
+    }
+
+    #[test]
+    fn missing_or_empty_name_uses_only_the_object_id() {
+        let mut state = sample();
+        state.entity_id = "some_domain.hello_world_again".parse().unwrap();
+        assert_eq!(state.name(), "hello world again");
+        for value in [Value::Null, json!("")] {
+            state.attributes.insert("friendly_name".into(), value);
+            assert_eq!(state.name(), "hello world again");
         }
     }
 
