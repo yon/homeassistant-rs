@@ -1,16 +1,17 @@
 #!/bin/bash
-set -eu
+set -euo pipefail
 
 # Git can supply a temporary index for a path-only commit. Resolve it before
 # changing directories. Never stash, format, or overwrite the working copy.
 snapshot=$(mktemp -d "${TMPDIR:-/tmp}/ha-lint.XXXXXXXX")
 trap 'rm -rf "$snapshot"' EXIT
-git checkout-index --all --ignore-skip-worktree-bits --prefix="$snapshot/"
 
 if [[ ! -f .venv/.stamp ]] || ! command -v bun >/dev/null; then
     echo 'Missing lint tools. Install Bun and run make setup.' >&2
     exit 1
 fi
+export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
+git cat-file blob :scripts/lint-snapshot.ts | bun - "$snapshot"
 ln -s "$PWD/.venv" "$snapshot/.venv"
 export CARGO_TARGET_DIR="$PWD/target" CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
 

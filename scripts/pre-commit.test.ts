@@ -50,7 +50,7 @@ function repository(cwd: string) {
   git("config", "core.hooksPath", ".githooks");
   for (const path of [
     ".githooks", "Makefile", "rust-toolchain.toml", ".github/workflows/ci.yml",
-    "scripts/lint-alpha.py", "scripts/lint-project.ts", "scripts/lint-requirements.txt",
+    "scripts/lint-snapshot.ts", "scripts/lint-alpha.py", "scripts/lint-project.ts", "scripts/lint-requirements.txt",
   ]) {
     cpSync(path, join(cwd, path), { recursive: true });
   }
@@ -135,3 +135,14 @@ for (const [file, source, diagnostic] of [
     expect(result.log).toContain(diagnostic);
   }), 30000);
 }
+
+test("unstaged checkout filters cannot run or repair a staged error", () => fixture(({ git, write, commit }) => {
+  write("example.py", "x = missing\n");
+  git("add", "example.py");
+  git("config", "filter.repair.smudge", `echo smudge > "$ATTEMPT"; sed s/missing/1/g`);
+  write(".gitattributes", "example.py filter=repair\n");
+  const result = commit();
+  expect(result.status, result.log).toBe(1);
+  expect(result.log).toContain("F821");
+  expect(git("show", ":example.py")).toBe("x = missing\n");
+}), 30000);
