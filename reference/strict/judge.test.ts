@@ -82,13 +82,24 @@ for (const name of ['strict-result.json', 'reference-result.json']) {
   });
 }
 
-test('publication rejects reused control IDs and receipts from a different attempt', () => {
+const attempt = (run: string, imports: string[] = []) => ({run, imports, receipt: {...receipt, run}});
+const report = {
+  dependency: {run:'dependency'}, noBinding: {run:'noBinding'}, missing: {run:'missing', imports:[]},
+  good: attempt('good'), broken: attempt('broken'), repaired: attempt('repaired'),
+  caught: attempt('caught', ['homeassistant']), receipt: attempt('good').receipt,
+};
+
+for (const [reason, change, error] of [
+  ['reused control ID', {broken: attempt('good')}, 'Duplicate run'],
+  ['absent run ID', {missing: {...report.missing, run:undefined}}, 'Missing run'],
+  ['omitted control', {noBinding:undefined}, 'Missing run'],
+  ['foreign control receipt', {caught: {...report.caught, receipt: report.good.receipt}}, 'Foreign receipt'],
+  ['foreign summary receipt', {receipt:report.broken.receipt}, 'Foreign receipt'],
+  ['missing import record', {good: {...report.good, imports:undefined}}, 'Unexpected imports'],
+  ['unrecorded fault', {caught: attempt('caught')}, 'Unexpected imports'],
+  ['attempted fallback on a clean run', {good: attempt('good', ['homeassistant'])}, 'Unexpected imports'],
+] as const) test(`publication rejects ${reason}`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'runs-'));
-  const attempt = (run: string) => ({run, receipt: {...receipt, run}});
-  const report = {
-    dependency: {run:'dependency'}, noBinding: {run:'noBinding'}, missing: {run:'missing'},
-    good: attempt('good'), broken: attempt('broken'), repaired: attempt('repaired'), caught: attempt('caught'),
-  };
   function verify(value: unknown) {
     writeFileSync(join(dir, 'strict-result.json'), JSON.stringify(value));
     requireReports(dir);
@@ -96,8 +107,6 @@ test('publication rejects reused control IDs and receipts from a different attem
   try {
     writeFileSync(join(dir, 'reference-result.json'), '{}');
     verify(report);
-    expect(() => verify({...report, broken: attempt('good')})).toThrow('Duplicate run');
-    expect(() => verify({...report, missing: {}})).toThrow('Missing run');
-    expect(() => verify({...report, caught: {...report.caught, receipt: report.good.receipt}})).toThrow('Foreign receipt');
+    expect(() => verify({...report, ...change})).toThrow(error);
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
