@@ -71,6 +71,8 @@ if __name__ == '__main__':
     allowed = {'pip', 'pytest', 'pluggy', 'pygments', 'packaging', 'iniconfig'}
     if find_spec('homeassistant') or {d.name.lower() for d in distributions()} - allowed:
         sys.exit('unexpected Python dependency')
+    if sys.argv[2:] != ["--rust-stdio"]:
+        sys.exit('missing Rust binding before collection')
     recorder = Recorder()
     status = pytest.main(['-s', '-p', 'no:terminal', '-p', 'no:cacheprovider',
                           '--assert=plain', 'tests/test_core.py::test_state_as_dict'], plugins=[recorder])

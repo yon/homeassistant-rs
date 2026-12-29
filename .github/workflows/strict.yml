@@ -46,7 +46,9 @@ jobs:
           enable-cache: false
       - name: Verify the raw Rust result and intentional failure
         working-directory: ${{ steps.select.outputs.judge }}
-        run: make reference-strict CANDIDATE=../candidate
+        run: |
+          make reference-strict CANDIDATE=../candidate
+          bun reference/strict/reports.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: strict-state

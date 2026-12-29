@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import pin from '../manifest.json';
+import { requireReports } from './reports';
 import { pythonImage, rustImage } from './images';
 import { checkCases, checkEvidence, digest } from './judge';
 
@@ -26,7 +27,7 @@ runpy.run_path('binding.py', run_name='__main__')`], {encoding:'utf8', timeout:3
 async function exercise(image: string, artifact: string | null, context: string, run: string, revision: string, repair = false) {
   const client = `pytest-${crypto.randomUUID()}`;
   const instance = `rust-${crypto.randomUUID()}`;
-  const child = spawn('docker', [...isolated, '--name', client, '-i', image, context],
+  const child = spawn('docker', [...isolated, '--name', client, '-i', image, context, "--rust-stdio"],
     {stdio:['pipe','pipe','inherit'], timeout:60000});
   const exit = new Promise<number|null>((resolve, reject) => {
     child.once('error', reject);
@@ -71,6 +72,10 @@ async function run(dir: string, repo: string) {
   const revision = execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
   const binding = pythonImage(join(dir,'python'));
   rejectDependency(binding.image);
+  const noBinding = spawnSync('docker', [...isolated, binding.image, stock.observation.context.id], {encoding:'utf8', timeout:30000});
+  assert.equal(noBinding.status, 1);
+  assert.equal(noBinding.stdout, '');
+  assert.match(noBinding.stderr, /missing Rust binding before collection/);
   const context = stock.observation.context.id;
   const run = crypto.randomUUID();
   const missing = await exercise(binding.image, null, context, run, revision);
@@ -108,6 +113,7 @@ async function run(dir: string, repo: string) {
   checkEvidence(receipt,stock.observation,good);
   assert.throws(() => checkEvidence(receipt,stock.observation,{...good,receipt:broken.receipt}), /Foreign receipt/);
   writeFileSync('strict-result.json', JSON.stringify({pin,binding,receipt,good,mutant,broken,missing,repaired},null,2)+'\n');
+  requireReports('.');
   console.log(`${pin.test}: passed with isolated Rust State dictionary output.`);
 }
 

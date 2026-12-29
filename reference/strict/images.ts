@@ -29,6 +29,12 @@ export function pythonImage(dir: string) {
   return {image: build(dir, 'python'), test: digest(test), binding: digest(read('binding.py'))};
 }
 
+export function checkedAdapter(candidate: string) {
+  const adapter = read('../../crates/ha-core/examples/state_dict.rs');
+  assert.equal(digest(candidate), digest(adapter), 'Candidate changed the trusted State adapter');
+  return adapter;
+}
+
 // Read only committed Rust sources. The candidate cannot provide a build script,
 // Dockerfile, manifest, test, verdict or dependency resolution.
 export function rustImage(dir: string, repo: string, revision: string, mutate: boolean) {
@@ -40,10 +46,12 @@ export function rustImage(dir: string, repo: string, revision: string, mutate: b
   writeFileSync(join(dir, 'Cargo.toml'), workspace);
   writeFileSync(join(dir, 'Cargo.lock'), read('core.lock'));
   const files = git('ls-tree', '-rz', '--name-only', revision, '--', `${root}/src`, `${root}/examples/state_dict.rs`, `${root}/Cargo.toml`);
+  const adapter = 'crates/ha-core/examples/state_dict.rs';
+  const trusted = checkedAdapter(git('show', `${revision}:${adapter}`));
   let mutated = false;
   for (const path of files.split('\0').filter(Boolean)) {
     assert.match(path, /^crates\/ha-core\/(Cargo\.toml|(?:src|examples)\/[\w/]+\.rs)$/);
-    let text = git('show', `${revision}:${path}`);
+    let text = path === adapter ? trusted : git('show', `${revision}:${path}`);
     if (path.endsWith('Cargo.toml')) assert.equal(text, read(`../../${path}`));
     if (mutate && path.endsWith('/src/state.rs')) {
       const field = '"last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),';

@@ -51,13 +51,17 @@ only after the unchanged assertion and every negative control behave as expected
   writable project files or shared mounts. The checker forwards positional
   inputs and records the raw Rust reply before adapting it. It checks collection,
   phases, the value the assertion received and the independent stock observation.
-- A missing endpoint and an unexpected Python distribution must fail. The
+- Missing binding configuration fails before collection. A missing endpoint and an unexpected Python distribution must fail. The
   checker rebuilds a disposable Rust copy without `last_reported`. Only a
   failure at the original equality assertion qualifies. A simulated repair
   makes pytest pass and must still fail the raw result check.
 - CI uses the base checkout's checker for Rust changes. A checker change runs
   against unchanged Core sources and manifests. Keep these in separate PRs.
-  The workflow and repository review rules are part of the trust boundary.
+  The trusted checkout supplies the Rust adapter. Changing its bytes blocks
+  verification. A separate policy on the base branch compares Git objects
+  without running proposed code. Require that policy and both reports before
+  crediting an implementation. The first checker PR bootstraps this policy
+  through independent review.
 
 When changing the pin, review the test export, fixtures, equality line and
 mutation together. `strict/core.lock` covers only `crates/ha-core` in a copy

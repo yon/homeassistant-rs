@@ -58,3 +58,26 @@ test('reject repaired, missing and altered output even when assertions pass', ()
 test('reject a changed upstream file before exporting an assertion', () => {
   expect(() => extract(`def ${pin.test.split('::')[1]}(): pass`)).toThrow(/source digest/);
 });
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { checkedAdapter } from './images';
+import { requireReports } from './reports';
+
+test('a candidate cannot repair parent_id in the Rust process adapter', () => {
+  const adapter = readFileSync(join(import.meta.dir, '../../crates/ha-core/examples/state_dict.rs'), 'utf8');
+  const repair = adapter.replace('&state.as_naive_dict()',
+    '&{ let mut dict = state.as_naive_dict(); dict["context"]["parent_id"] = Value::Null; dict }');
+  expect(() => checkedAdapter(repair)).toThrow('trusted State adapter');
+});
+
+for (const name of ['strict-result.json', 'reference-result.json']) {
+  test(`reject a lone ${name} before uploading`, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'evidence-'));
+    try {
+      writeFileSync(join(dir, name), '{}');
+      expect(() => requireReports(dir)).toThrow(/ENOENT/);
+    } finally { rmSync(dir, {recursive:true, force:true}); }
+  });
+}
