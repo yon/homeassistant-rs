@@ -1,0 +1,58 @@
+import { strict as assert } from 'node:assert';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import pin from '../../manifest.json';
+import { sha256 } from './evidence';
+import { target, testDigest } from './images';
+
+const upstream = 'https://github.com/home-assistant/core.git';
+const lockPath = join(import.meta.dir, '../../requirements.lock');
+const plugin = join(import.meta.dir, 'plugin.py');
+
+export function prepareUpstream(scratch: string) {
+  const repo = join(scratch, 'upstream');
+  execFileSync('git', ['init', '-q', repo]);
+  execFileSync('git', ['-C', repo, 'fetch', '-q', '--depth=1', '--no-tags', upstream, `refs/tags/${pin.core}`],
+    { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 120_000 });
+  const revision = execFileSync('git', ['-C', repo, 'rev-parse', 'FETCH_HEAD^{commit}'], { encoding: 'utf8' }).trim();
+  assert.equal(revision, pin.commit, 'Unexpected upstream commit');
+  execFileSync('git', ['-C', repo, 'update-ref', 'refs/heads/pinned', revision]);
+  return repo;
+}
+
+export function captureStock(scratch: string, repo: string, runId: string) {
+  // Never install dependencies into a caller's checkout. Materialize only the
+  // independently pinned upstream commit in a new stock-only directory.
+  const source = join(scratch, 'stock');
+  execFileSync('git', ['clone', '-q', '--shared', '--no-checkout', realpathSync(repo), source], { timeout: 120_000 });
+  execFileSync('git', ['-C', source, 'checkout', '-q', '--detach', pin.commit], { timeout: 120_000 });
+  const test = join(source, target);
+  assert.equal(sha256(readFileSync(test)), testDigest, 'Wrong pinned stock test');
+  const lock = readFileSync(lockPath, 'utf8');
+  assert.equal(sha256(lock), pin.lockSha256, 'Changed stock dependency lock');
+  const builder = lock.split(/\n(?=\S)/).find(line => line.startsWith('setuptools=='));
+  assert(builder, 'Missing pinned stock package builder');
+  const builderPath = join(scratch, 'stock-builder.txt');
+  writeFileSync(builderPath, `${builder}\n`);
+  const venv = join(scratch, 'stock-env');
+  const python = join(venv, 'bin/python');
+  const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv = process.env) => execFileSync(cmd, args, {
+    cwd: source, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 32 * 1024 * 1024, timeout: 300_000,
+  });
+  const uv = (...args: string[]) => run('uv', ['--no-config', ...args]);
+  assert.equal(uv('--version').split(' ')[1], pin.uv, 'Wrong stock uv version');
+  uv('venv', '--managed-python', '--python', pin.python, venv);
+  const pip = (action: string, ...args: string[]) => uv('pip', action, '--python', python, '--quiet', ...args);
+  pip('install', '--require-hashes', '-r', builderPath);
+  pip('sync', '--require-hashes', '--no-build-isolation', lockPath);
+  pip('install', '--offline', '--no-build-isolation', '--no-deps', source, join(source, 'packages/pytest-homeassistant'));
+  pip('check');
+  assert.equal(run(python, ['--version']).trim(), `Python ${pin.python}`);
+  assert.equal(run(python, ['-IB', '-c', 'import pytest; print(pytest.__version__)']).trim(), '9.2.0');
+  const observations = run(python, ['-IB', plugin, '--lane', 'stock', '--run-id', runId, '--root', source, '--', target], {
+    PATH: `${venv}/bin:/usr/bin:/bin`, TMPDIR: scratch, UV_OFFLINE: '1',
+  });
+  assert.equal(sha256(readFileSync(test)), testDigest, 'Stock test changed during the run');
+  return observations;
+}
