@@ -27,7 +27,7 @@ def build_server() -> int:
     """Build the Rust server."""
     print("Building Rust server...")
     result = subprocess.run(
-        ["cargo", "build", "-p", "ha-server"],
+        [get_repo_root() / "scripts/boxington/cargo", "build", "-p", "ha-server"],
         cwd=get_repo_root(),
     )
     return result.returncode

@@ -1,30 +1,41 @@
 name: Strict review policy
+run-name: Check ${{ github.event.workflow_run.head_sha }} against ${{ github.sha }}
 
 on:
-  pull_request_target:
-    branches: [main]
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   strict-policy:
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Separate Rust changes from changes to their checks
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
           GIT_TERMINAL_PROMPT: '0'
         shell: bash
         run: |
+          # workflow_run uses the default branch, not the proposed workflow.
+          # The event's PR list can be empty for forks. Resolve it independently.
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls" |
+            jq -e --arg base "$GITHUB_SHA" --arg head "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              [.[][] | select(.state == "open" and .base.repo.full_name == $repo
+                and .base.ref == "main" and .base.sha == $base and .head.sha == $head)]
+              | length == 1'
           git init --bare --quiet policy.git
           cd policy.git
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
           git config credential.helper '!gh auth git-credential'
-          git fetch --no-tags --no-recurse-submodules --depth=1 --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA"
-          # Only the trusted base supplies executable content. Never check out the head.
-          git cat-file blob "$BASE_SHA:reference/strict/policy.sh" > "$RUNNER_TEMP/policy.sh"
-          bash "$RUNNER_TEMP/policy.sh" "$BASE_SHA" "$HEAD_SHA"
+          git fetch --no-tags --no-recurse-submodules --depth=1 --filter=blob:none origin "$GITHUB_SHA" "$HEAD_SHA"
+          # Never check out the head, read PR artifacts or execute proposed files.
+          git cat-file blob "$GITHUB_SHA:reference/strict/policy.sh" > "$RUNNER_TEMP/policy.sh"
+          bash "$RUNNER_TEMP/policy.sh" "$GITHUB_SHA" "$HEAD_SHA"
