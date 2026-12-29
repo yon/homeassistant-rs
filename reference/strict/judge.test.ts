@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { checkCases, checkEvidence, extract } from './judge';
 import pin from '../manifest.json';
 
-const receipt = { lane: 'strict', operation: 'State.as_dict', run: 'run', request: 'request', artifact: 'build', revision: 'rev', instance: 'container' };
+const image = (index: number) => `sha256:${String(index).padStart(64, '0')}`;
+const receipt = { lane: 'strict', operation: 'State.as_dict', run: 'run', request: 'request', artifact: image(0), revision: 'rev', instance: 'container' };
 const raw = {
   "entity_id": "happy.happy",
   "state": "on",
@@ -82,41 +83,60 @@ for (const name of ['strict-result.json', 'reference-result.json']) {
   });
 }
 
-const attempt = (run: string, imports: string[] = [], artifact = 'build') => ({
+const attempt = (run: string, imports: string[] = [], artifact = receipt.artifact) => ({
   run, imports, instance:run, request:receipt.request, receipt: {...receipt, run, artifact, instance:run},
 });
-import { properties } from './properties';
+import { properties, propertyFaults } from './properties';
 import { digest } from './judge';
 
 // Synthetic receipts follow the existing paired dictionary report. Inputs and
 // assertions are those in the pinned State property tests.
 const propertyRuns = properties.map(({id}) => ({good:id, broken:id+'-broken'}));
-const results = properties.map(({id,operation,request,expected,line}, index) => {
+const artifacts = {good:receipt.artifact, dictionary:image(1), properties:properties.map((_, i) => image(i + 2))};
+const results = properties.map(({id,operation,request,expected,line,fault}, index) => {
   function sample(broken: boolean) {
     const run = propertyRuns[index][broken ? 'broken':'good'];
-    const value = broken ? 'broken' : expected;
+    const value = broken ? propertyFaults[fault] : expected;
     const hash = digest(JSON.stringify(request));
     return {run, instance:run, request:hash, ids:[id], imports:[], python:pin.python,
       phases:['setup','call','teardown'].map(p => [id,p,broken && p==='call'?'failed':'passed',false]),
       status:broken ? 1 : 0, failure:broken ? ['AssertionError',id.split('::')[1],line] : null,
       raw:value, presented:value,
-      receipt:{...receipt, run, instance:run, request:hash, operation, artifact:broken?'mutant':'build'}};
+      receipt:{...receipt, run, instance:run, request:hash, operation, artifact:broken?artifacts.properties[index]:artifacts.good}};
   }
   return {id, good:sample(false), broken:sample(true)};
 });
 const first = results[0];
+const fallback = results[2].broken;
+const objectIdAsName = propertyFaults.objectId.replaceAll('_', ' ');
 const changed = (good: object) => results.with(0, {...first, good:{...first.good, ...good}});
 const report = {
-  propertyRuns, properties:results,
+  artifacts, propertyRuns, properties:results,
   runs: {dependency:'dependency', noBinding:'noBinding', missing:'missing', good:'good',
     broken:'broken', repaired:'repaired', caught:'caught'},
-  mutant: 'mutant',
   dependency: {run:'dependency'}, noBinding: {run:'noBinding'}, missing: {run:'missing', imports:[]},
-  good: attempt('good'), broken: attempt('broken', [], 'mutant'), repaired: attempt('repaired', [], 'mutant'),
+  good: attempt('good'), broken: attempt('broken', [], artifacts.dictionary), repaired: attempt('repaired', [], artifacts.dictionary),
   caught: attempt('caught', ['homeassistant']), receipt: attempt('good').receipt,
 };
 
 for (const [reason, change, error] of [
+  ['object ID mutation presented as a fallback name failure', {
+    properties:results.with(2,{...results[2],broken:{...fallback,
+      receipt:{...fallback.receipt,artifact:results[1].broken.receipt.artifact}}})}, 'Foreign receipt'],
+  ['object ID fault value transformed by the fallback name rule', {
+    properties:results.with(2,{...results[2],broken:{...fallback, raw:objectIdAsName, presented:objectIdAsName}})},
+    'Mutation did not reach'],
+  ['one mutant reused for two properties', {
+    artifacts:{...artifacts,properties:artifacts.properties.with(2,artifacts.properties[1])},
+    properties:results.with(2,{...results[2],broken:{...fallback,
+      receipt:{...fallback.receipt,artifact:results[1].broken.receipt.artifact}}})}, 'Duplicate artifact'],
+  ['the dictionary mutant reused for a property', {
+    artifacts:{...artifacts,properties:artifacts.properties.with(2,artifacts.dictionary)}}, 'Duplicate artifact'],
+  ['the clean image reused for a property fault', {
+    artifacts:{...artifacts,properties:artifacts.properties.with(2,artifacts.good)}}, 'Duplicate artifact'],
+  ['a property fault reported with the clean image', {
+    properties:results.with(2,{...results[2],broken:{...fallback,
+      receipt:{...fallback.receipt,artifact:artifacts.good}}})}, 'Foreign receipt'],
   ['missing property', {properties:results.slice(1)}, 'inventory'],
   ['replaced property', {properties:results.with(0,results[1])}, 'inventory'],
   ['repaired property', {properties:changed({raw:'wrong'})}, 'Rust output'],
@@ -163,5 +183,19 @@ for (const [reason, change, error] of [
     writeFileSync(join(dir, 'reference-result.json'), JSON.stringify({properties:properties.map(p => p.id)}));
     verify(report);
     expect(() => verify({...report, ...change})).toThrow(error);
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
+
+test('an internally consistent replacement artifact cannot override the checker build', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runs-'));
+  const replacement = image(9);
+  try {
+    writeFileSync(join(dir, 'reference-result.json'), JSON.stringify({properties:properties.map(p => p.id)}));
+    writeFileSync(join(dir, 'strict-result.json'), JSON.stringify({...report,
+      artifacts:{...artifacts, properties:artifacts.properties.with(2,replacement)},
+      properties:results.with(2,{...results[2],broken:{...fallback,
+        receipt:{...fallback.receipt,artifact:replacement}}}),
+    }));
+    expect(() => requireReports(dir, artifacts)).toThrow('Foreign artifact manifest');
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });

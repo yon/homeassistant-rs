@@ -5,6 +5,7 @@ COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --chmod=0555 check.ts manifest.json requirements.lock /checker/
 COPY --chmod=0444 strict/properties.ts /checker/strict/
+RUN chmod 0555 /checker/strict
 USER 65534:65534
 WORKDIR /tmp
 # Only the two result files cross the boundary. Keep diagnostic output on stderr.

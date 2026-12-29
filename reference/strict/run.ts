@@ -110,8 +110,8 @@ async function run(dir: string, repo: string) {
   assert.equal(missing.failure[0], 'ConnectionError');
   console.log('Rejected unexpected distribution and missing Rust endpoint.');
 
-  const artifact = rustImage(join(dir,'good'),repo,revision,false);
-  const mutant = rustImage(join(dir,'broken'),repo,revision,true);
+  const artifact = rustImage(join(dir,'good'),repo,revision);
+  const mutant = rustImage(join(dir,'dictionary'),repo,revision,'dictionary');
   assert.notEqual(mutant, artifact);
   const broken = await exercise(binding.image,mutant,context,revision,runs.broken);
   assert.equal(broken.status,1);
@@ -147,18 +147,20 @@ async function run(dir: string, repo: string) {
   const receipt = {...common, request:good.request, instance:good.instance};
   checkEvidence(receipt,stock.observation,good);
   assert.throws(() => checkEvidence(receipt,stock.observation,{...good,receipt:broken.receipt}), /Foreign receipt/);
+  const propertyMutants = properties.map(({fault}) => rustImage(join(dir,fault),repo,revision,fault));
+  const artifacts = {good:artifact, dictionary:mutant, properties:propertyMutants};
   const results = [];
   for (const [i, property] of properties.entries()) {
     const ids = propertyRuns[i];
     results.push({id:property.id,
-      broken:await exercise(binding.image, mutant, context, revision, ids.broken, {property}),
+      broken:await exercise(binding.image, propertyMutants[i], context, revision, ids.broken, {property}),
       good:await exercise(binding.image, artifact, context, revision, ids.good, {property})});
   }
-  const report = {pin,binding,runs,receipt,dependency,noBinding,missing,mutant,broken,repaired,caught,good,
+  const report = {pin,binding,runs,receipt,dependency,noBinding,missing,artifacts,broken,repaired,caught,good,
     propertyRuns,properties:results};
   writeFileSync('strict-result.json', JSON.stringify(report,null,2)+'\n');
   try {
-    requireReports('.');
+    requireReports('.', artifacts);
   } catch (error) {
     rmSync('strict-result.json', {force:true});
     throw error;

@@ -1,9 +1,18 @@
 import { expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { schedule } from './schedule';
 import { buildImage, probe } from './container';
+
+test('the unprivileged watch user can load the real stock checker', () => {
+  const image = buildImage();
+  const output = execFileSync('docker', ['run', '--rm', '--network=none', '--entrypoint', 'bun', image,
+    '-e', 'import { runStockCases } from "/checker/check.ts"; console.log(typeof runStockCases)'],
+    {encoding:'utf8', timeout:30_000});
+  expect(output.trim()).toBe('function');
+}, 600_000);
 
 test('two busy nights cover dev, the newest release and different older releases', () => {
   const tags = Array.from({ length: 31 }, (_, i) => `2027.1.${i}`);

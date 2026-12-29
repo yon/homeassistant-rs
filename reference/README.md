@@ -50,8 +50,14 @@ for the unchanged assertions and their negative controls. Require a successful e
   [reviewed Rust adapter](strict/state_property.rs). The checker verifies the
   exact request and compares the raw reply and the value returned to the
   assertion with its [literal expectation](strict/properties.ts). No extra
-  stock probe is needed. Each property must fail at its upstream assertion
-  line when the corresponding Rust method returns the wrong string.
+  stock probe is needed.
+- The checker builds one clean Rust image and five fault images from the same
+  committed revision. Each fault image changes exactly one reviewed
+  expression: the dictionary's `last_reported` entry, the domain getter, the
+  object ID getter, the fallback name branch or the friendly name branch.
+  Each property fault returns a different string. The unchanged test must fail
+  at its original assertion line and see that exact string. An object ID fault
+  can affect the fallback name, but it cannot count as a fault in the name rule.
 - Python and Rust run as separate unprivileged containers with no network,
   writable project files or shared mounts. The checker forwards positional
   inputs and records the raw Rust reply before adapting it. It checks collection,
@@ -65,9 +71,11 @@ for the unchanged assertions and their negative controls. Require a successful e
   A control catches the import error and continues with a valid Rust reply.
   The assertion passes, but the recorded attempt disqualifies the run.
   The isolated image keeps Core out even if this diagnostic fails.
-- The checker allocates seven dictionary IDs and two more per property before the first preflight. Before
-  upload it checks each ID and import record, then matches Rust receipts to
-  the expected run, build, revision, request and process. If a check
+- The checker allocates seven dictionary IDs and two more per property before
+  the first preflight. It records the image IDs from its builds separately
+  from the test receipts. Before upload it rejects shared fault images and
+  matches each receipt to the expected run, image, revision, request and
+  process. It also checks each import record. If a check
   fails, preserve the failed evidence separately and rerun the full command.
   Do not fill gaps from an earlier run.
 - CI uses the base checkout's checker for Rust changes. A checker change runs
@@ -82,8 +90,8 @@ for the unchanged assertions and their negative controls. Require a successful e
   main commit in its run title. No matching job means no credit. A change to
   this workflow itself takes effect only after independent review and merge.
 
-When changing the pin, review the test export, fixtures, equality line and
-mutation together. `strict/core.lock` covers only `crates/ha-core` in a copy
+When changing the pin, review the test export, fixtures, assertion lines and
+fault replacements together. `strict/core.lock` covers only `crates/ha-core` in a copy
 of the root workspace with membership narrowed to that crate. Regenerate it
 with `cargo generate-lockfile` in that copy when dependencies change. Check
 both image pins against the project runtimes and review the Python allowlist.
