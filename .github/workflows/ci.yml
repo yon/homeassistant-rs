@@ -12,8 +12,16 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -24,9 +32,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-
-      - name: Create venv
-        run: make setup-venv
 
       - name: Cache cargo
         uses: actions/cache@v4
@@ -39,7 +44,7 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Lint
+      - name: Lint Rust and first-party project files
         run: make lint
 
   test-rust:

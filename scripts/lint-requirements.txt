@@ -1,0 +1,5 @@
+actionlint-py==1.7.12.25
+oxlint==1.100.0
+ruff==0.17.8
+rumdl==0.4.4
+shellcheck-py==0.12.0.1
