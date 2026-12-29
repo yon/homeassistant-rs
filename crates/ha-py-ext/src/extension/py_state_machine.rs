@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use ha_core::{EntityId, MAX_STATE_LENGTH};
+use ha_core::EntityId;
 use ha_event_bus::EventBus;
 use ha_state_store::StateStore;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -47,7 +48,10 @@ impl PyStateStore {
         };
 
         let ctx = context.map(|c| c.into_inner()).unwrap_or_default();
-        let state = self.inner.set(entity_id, state, attrs, ctx);
+        let state = self
+            .inner
+            .try_set(entity_id, state, attrs, ctx, false)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
 
         Ok(PyState::from_inner(state))
     }
@@ -182,15 +186,6 @@ impl PyStateStore {
             .parse()
             .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))?;
 
-        // Validate state length (Python HA raises, Rust fallbacks to "unknown")
-        if state.len() > MAX_STATE_LENGTH {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
-                "Invalid state with length {}. State max length is {} characters.",
-                state.len(),
-                MAX_STATE_LENGTH
-            )));
-        }
-
         let attrs = match attributes {
             Some(dict) => py_dict_to_hashmap(dict)?,
             None => std::collections::HashMap::new(),
@@ -198,7 +193,8 @@ impl PyStateStore {
 
         let ctx = context.map(|c| c.into_inner()).unwrap_or_default();
         self.inner
-            .set_with_force(entity_id, state, attrs, ctx, force_update);
+            .try_set(entity_id, state, attrs, ctx, force_update)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
 
         Ok(())
     }
