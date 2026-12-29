@@ -4,6 +4,9 @@ use std::{fmt, str::FromStr};
 
 use thiserror::Error;
 
+mod reading;
+pub use reading::Reading;
+
 /// A Home Assistant converter's measurement family.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum UnitFamily {
@@ -76,6 +79,10 @@ pub enum ConversionError {
     ReciprocalZero,
     #[error("Beaufort conversion is undefined for this value")]
     InvalidBeaufort,
+    #[error("unit conversion requires a numeric reading")]
+    NonNumericReading,
+    #[error("unit conversion requires a finite reading")]
+    NonFiniteReading,
 }
 
 impl UnitFamily {
