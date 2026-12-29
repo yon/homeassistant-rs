@@ -35,6 +35,24 @@ test('the standalone integration runner uses the launcher and stops on build fai
   expect(run.status).toBe(42);
 });
 
+test('the standalone runner collects the integration suite and filters it from outside the checkout', () => {
+  const runner = resolve('tests/integration/run_tests.py');
+  function collect(args: string[], cwd = process.cwd()) {
+    const run = spawnSync(resolve('.venv/bin/python'), [...args, '--collect-only', '-q', '--color=no'], {
+      cwd, encoding: 'utf8',
+    });
+    expect(run.status, run.stderr + run.stdout).toBe(0);
+    return run.stdout.split('\n').filter(line => line.includes('::'));
+  }
+
+  const suite = collect(['-m', 'pytest', 'tests/integration']);
+  expect(suite.length).toBeGreaterThan(0);
+  expect(collect([runner, '--'])).toEqual(suite);
+  expect(collect([runner, '-k', 'test_create_area', '--'], tmpdir())).toEqual([
+    'test_registries_ws.py::TestAreaRegistry::test_create_area',
+  ]);
+});
+
 test('missing mbx stops the build instead of silently bypassing caching', () => {
   const run = probe(false);
   expect(run.stderr).toContain('Install Mr. Boxington');
