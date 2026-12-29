@@ -9,6 +9,7 @@ mod entity_id;
 mod event;
 mod service_call;
 mod state;
+pub mod template_validation;
 pub mod units;
 
 pub use context::Context;
