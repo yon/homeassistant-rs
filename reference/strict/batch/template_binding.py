@@ -195,7 +195,9 @@ def _present(reply: JsonObject, original=_MISSING,
             _LOG.error("%s", diagnostic)
         return value
 
-    return _capture_result(show, original=original, retain_identity=kind == "input")
+    return _capture_result(
+        show, logger_name=_PACKAGE, original=original, retain_identity=kind == "input",
+    )
 
 
 def _enum_fields(state_enum, state_on=None, state_off=None, *, deprecated_enums=None):
@@ -371,27 +373,30 @@ def build_strict_binding(
 class _LogCapture(logging.Handler):
     def __init__(self):
         super().__init__()
-        self.records: list[tuple[int, str]] = []
+        self.records: list[logging.LogRecord] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        if record.name in (_PACKAGE, _VALIDATORS):
-            self.records.append((record.levelno, record.getMessage()))
+        self.records.append(record)
 
 
-def _capture_result(perform, *, original=_MISSING, retain_identity=False) -> Presented:
+def _capture_result(perform, *, logger_name: str, original=_MISSING, retain_identity=False) -> Presented:
     capture = _LogCapture()
-    _LOG.addHandler(capture)
+    root = logging.getLogger()
+    root.addHandler(capture)
     try:
         value = perform()
     finally:
-        _LOG.removeHandler(capture)
+        root.removeHandler(capture)
     if len(capture.records) > 1:
         raise BindingError("multiple diagnostics for one template call")
     diagnostic = None
     if capture.records:
-        level, diagnostic = capture.records[0]
-        if level != logging.ERROR:
+        record = capture.records[0]
+        if record.levelno != logging.ERROR:
             raise BindingError("template diagnostic did not have ERROR level")
+        if record.name != logger_name:
+            raise BindingError("template diagnostic came from an unexpected logger")
+        diagnostic = record.getMessage()
     return Presented(value, _observe_value(
         value, diagnostic, original=original, retain_identity=retain_identity,
     ))
@@ -417,7 +422,7 @@ def _stock_factory(original, kind, fields_for, observe, active):
             token = active.set(True)
             try:
                 return observe(_OP, args, lambda: _capture_result(
-                    lambda: convert(value), original=value,
+                    lambda: convert(value), logger_name=_VALIDATORS, original=value,
                     retain_identity=kind == "item_in_list" and not fields["stringify_result"],
                 ))
             finally:
@@ -439,7 +444,7 @@ def _stock_identifier(original, kind, template, observe, active):
         args = _identifier(kind, template, platform, entity_config, *options, **named)
         token = active.set(True)
         try:
-            return observe(_OP, args, lambda: _capture_result(perform))
+            return observe(_OP, args, lambda: _capture_result(perform, logger_name=_VALIDATORS))
         finally:
             active.reset(token)
 

@@ -262,21 +262,39 @@ def test_explicit_null_membership_source_and_verbatim_rust_diagnostic(caplog):
 
 
 @pytest.mark.parametrize(
-    ("emitted", "representable"),
+    ("emitted", "representable", "propagate"),
     [
-        pytest.param(((logging.ERROR, _ENUM_DIAGNOSTIC),), True, id="unchanged"),
-        pytest.param(((logging.ERROR, f"{_ENUM_DIAGNOSTIC}."),), True, id="altered"),
-        pytest.param((), True, id="dropped"),
-        pytest.param(((logging.ERROR, _ENUM_DIAGNOSTIC),) * 2, False, id="extra"),
-        pytest.param(((logging.CRITICAL, _ENUM_DIAGNOSTIC),), False, id="critical-not-error"),
+        pytest.param(((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC),), True, True, id="unchanged"),
+        pytest.param(((_PACKAGE, logging.ERROR, f"{_ENUM_DIAGNOSTIC}."),), True, True, id="altered"),
+        pytest.param((), True, True, id="dropped"),
         pytest.param(
-            ((logging.ERROR, _ENUM_DIAGNOSTIC), (logging.WARNING, "extra record")),
-            False, id="error-plus-warning",
+            ((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC),) * 2, False, True, id="extra",
+        ),
+        pytest.param(
+            ((_PACKAGE, logging.CRITICAL, _ENUM_DIAGNOSTIC),), False, True, id="critical-not-error",
+        ),
+        pytest.param(
+            ((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC), (_PACKAGE, logging.WARNING, "extra")),
+            False, True, id="error-plus-warning",
+        ),
+        pytest.param(
+            ((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC), (_VALIDATORS + ".child", logging.WARNING, "extra")),
+            False, True, id="error-plus-child-warning",
+        ),
+        pytest.param(
+            ((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC), ("unrelated", logging.INFO, "extra")),
+            False, True, id="error-plus-unrelated-info",
+        ),
+        pytest.param(
+            ((_VALIDATORS, logging.ERROR, _ENUM_DIAGNOSTIC),), False, True, id="right-text-wrong-logger",
+        ),
+        pytest.param(
+            ((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC),), True, False, id="error-cannot-reach-pytest",
         ),
     ],
 )
 def test_strict_trace_accounts_for_the_diagnostic_records_pytest_sees(
-    monkeypatch, caplog, tmp_path, emitted, representable,
+    monkeypatch, caplog, tmp_path, emitted, representable, propagate,
 ):
     case_id = "diagnostic:1"
     raw = json.dumps({
@@ -293,35 +311,45 @@ def test_strict_trace_accounts_for_the_diagnostic_records_pytest_sees(
         SimpleNamespace(entity_id="test.test"), "state", modules[_FIXTURE].Brewery,
     )
 
-    unchanged = emitted == ((logging.ERROR, _ENUM_DIAGNOSTIC),)
-    if not unchanged:
-        logger = logging.getLogger(_PACKAGE)
+    caplog.set_level(logging.INFO)
+    logger = logging.getLogger(_PACKAGE)
+    monkeypatch.setattr(logger, "propagate", propagate)
+    original_emission = emitted == ((_PACKAGE, logging.ERROR, _ENUM_DIAGNOSTIC),)
+    if not original_emission:
 
         def change_emission(_message, *_args, **kwargs):
-            for level, message in emitted:
-                logger.log(level, "%s", message, **kwargs)
+            for name, level, message in emitted:
+                logging.getLogger(name).log(level, "%s", message, **kwargs)
 
         monkeypatch.setattr(logger, "error", change_emission)
 
+    unrelated = logging.getLogger("unrelated")
+    unrelated.warning("before operation")
     error = None
     try:
         assert validate("mm") is None
     except BindingError as caught:
         error = caught
+    unrelated.warning("after operation")
 
     rows = [json.loads(line) for line in wire.getvalue().splitlines()]
     assert [row["op"] for row in rows if row["kind"] == "call"] == ["template.validate"]
     traces = [row["result"] for row in rows if row["kind"] == "trace"]
-    assert caplog.record_tuples == [(_PACKAGE, level, message) for level, message in emitted]
+    visible = list(emitted) if propagate else []
+    assert caplog.record_tuples == [
+        ("unrelated", logging.WARNING, "before operation"),
+        *visible,
+        ("unrelated", logging.WARNING, "after operation"),
+    ]
     if not representable:
         assert traces == []
         assert error is not None and "diagnostic" in str(error).lower()
         assert batch.errors == [str(error)]
     else:
         assert error is None and not batch.errors
-        assert traces == [_ok("null", emitted[0][1] if emitted else None)]
+        assert traces == [_ok("null", visible[0][2] if visible else None)]
         # The unchanged evidence gate compares the whole raw result to this trace.
-        assert (traces == [json.loads(raw)["result"]]) is unchanged
+        assert (traces == [json.loads(raw)["result"]]) is (original_emission and propagate)
 
 
 def test_list_of_strings_preserves_python_types_and_does_not_stringify_locally():
@@ -433,20 +461,24 @@ def test_caught_input_encoding_error_invalidates_before_sending_a_call(caplog):
 
 
 @pytest.mark.parametrize(
-    "level",
+    ("level", "extra", "propagate"),
     [
-        pytest.param(logging.ERROR, id="error"),
-        pytest.param(logging.WARNING, id="warning-without-error"),
+        pytest.param(logging.ERROR, None, True, id="error"),
+        pytest.param(logging.WARNING, None, True, id="warning-without-error"),
+        pytest.param(logging.ERROR, _VALIDATORS + ".child", True, id="error-plus-child-warning"),
+        pytest.param(logging.ERROR, "unrelated", True, id="error-plus-unrelated-warning"),
+        pytest.param(logging.ERROR, None, False, id="error-cannot-reach-pytest"),
     ],
 )
 def test_stock_observes_nested_validator_records_and_rejects_unrepresentable_levels(
-    monkeypatch, caplog, level,
+    monkeypatch, caplog, level, extra, propagate,
 ):
     # A stand-in public callable exposes exact observations for this red test.
     # The combined run must use the real pinned installed validators instead.
     source = ModuleType(_VALIDATORS)
     emitted = "stock validator logged this verbatim"
     invocations = []
+    monkeypatch.setattr(logging.getLogger(_PACKAGE), "propagate", propagate)
 
     def fail_if_used(*_args, **_kwargs):
         pytest.fail("an unrelated stock factory was called")
@@ -455,6 +487,8 @@ def test_stock_observes_nested_validator_records_and_rejects_unrepresentable_lev
         def apply(value):
             invocations.append(("nested", value))
             logging.getLogger(_VALIDATORS).log(level, "%s", emitted)
+            if extra:
+                logging.getLogger(extra).warning("extra")
             return False
 
         return apply
@@ -492,11 +526,14 @@ def test_stock_observes_nested_validator_records_and_rejects_unrepresentable_lev
             actual = source.item_in_list(entity, "state", [value])(value)
         except BindingError as caught:
             error = caught
-    assert caplog.record_tuples == [(_VALIDATORS, level, emitted)]
+    visible = [(_VALIDATORS, level, emitted)] if propagate else []
+    if extra:
+        visible.append((extra, logging.WARNING, "extra"))
+    assert caplog.record_tuples == visible
     assert invocations == [("outer", value), ("nested", value)]
     assert source.item_in_list is membership
     assert source.boolean is boolean
-    if level == logging.WARNING:
+    if level == logging.WARNING or extra:
         assert observed == []
         assert error is not None and "diagnostic" in str(error).lower()
         return
@@ -507,4 +544,4 @@ def test_stock_observes_nested_validator_records_and_rejects_unrepresentable_lev
     assert op == "template.validate"
     assert args["validator"]["kind"] == "item_in_list"
     assert args["input"]["value"]["kind"] == "list"
-    assert result == _ok("input", emitted)
+    assert result == _ok("input", emitted if propagate else None)
