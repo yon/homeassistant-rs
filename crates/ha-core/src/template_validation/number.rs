@@ -1,10 +1,10 @@
 use std::cmp::Ordering;
 
 use super::unicode::decimal_digit;
-use super::{Bound, Bounds, NumberKind, Output, RequestError};
+use super::{Bound, Bounds, DecimalBound, NumberKind, Output, RequestError};
 
 /// Canonical decimal integer, without a machine-width limit.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Integer(String);
 
 impl Integer {
@@ -200,8 +200,12 @@ enum Limit {
 }
 
 impl Limit {
-    fn new(bound: Bound) -> Result<Self, RequestError> {
-        Ok(match bound {
+    fn new(bound: &Bound) -> Result<Self, RequestError> {
+        Ok(match *bound {
+            Bound::Decimal(DecimalBound(ref exact)) => Self::Integer {
+                exact: exact.clone(),
+                display: exact.to_float()?,
+            },
             Bound::Float(value) if value.is_finite() => Self::Float(value),
             Bound::Float(_) => return Err(invalid_bounds()),
             Bound::Signed(value) => Self::Integer {
@@ -252,7 +256,7 @@ fn invalid_bounds() -> RequestError {
 }
 
 impl NumberRule {
-    pub(super) fn new(output: NumberKind, bounds: Bounds) -> Result<Self, RequestError> {
+    pub(super) fn new(output: NumberKind, bounds: &Bounds) -> Result<Self, RequestError> {
         let range = match bounds {
             Bounds::Inclusive { min, max } => {
                 let (min, max) = (Limit::new(min)?, Limit::new(max)?);
@@ -449,6 +453,177 @@ mod tests {
         assert_eq!(
             result.diagnostic.as_deref(),
             Some("Received invalid state: 1e400 for entity Test, expected a number")
+        );
+    }
+
+    fn wire_request(bounds: &str, value: &str) -> String {
+        format!(
+            r#"{{
+                "op":"validate",
+                "target":{{"kind":"preview","name":"Test","attribute":"state"}},
+                "validator":{{"kind":"number","return_type":"int","bounds":{bounds}}},
+                "input":{{"value":{{"kind":"int","value":"{value}"}},"display":"{value}"}}
+            }}"#
+        )
+    }
+
+    fn validate_wire(bounds: &str, value: &str) -> Result<Outcome, RequestError> {
+        let request: Request = serde_json::from_str(&wire_request(bounds, value)).unwrap();
+        execute(request)
+    }
+
+    #[test]
+    fn a_decimal_maximum_above_u64_keeps_the_exact_endpoint_only() {
+        let bounds = r#"{"kind":"maximum","max":"18446744073709551617"}"#;
+        let kept = validate_wire(bounds, "18446744073709551617").unwrap();
+        let rejected = validate_wire(bounds, "18446744073709551618").unwrap();
+        assert_eq!(
+            kept.result,
+            super::Output::Int("18446744073709551617".into())
+        );
+        assert_eq!(kept.diagnostic, None);
+        assert_eq!(rejected.result, super::Output::Null);
+        assert_eq!(
+            rejected.diagnostic.as_deref(),
+            Some(
+                "Received invalid state: 18446744073709551618 for entity Test, expected a number less than or equal to 18446744073709551616.0"
+            )
+        );
+    }
+
+    #[test]
+    fn a_decimal_minimum_below_i64_keeps_the_exact_endpoint_only() {
+        let bounds = r#"{"kind":"minimum","min":"-9223372036854775809"}"#;
+        let kept = validate_wire(bounds, "-9223372036854775809").unwrap();
+        let rejected = validate_wire(bounds, "-9223372036854775810").unwrap();
+        assert_eq!(
+            kept.result,
+            super::Output::Int("-9223372036854775809".into())
+        );
+        assert_eq!(kept.diagnostic, None);
+        assert_eq!(rejected.result, super::Output::Null);
+        assert_eq!(
+            rejected.diagnostic.as_deref(),
+            Some(
+                "Received invalid state: -9223372036854775810 for entity Test, expected a number greater than or equal to -9223372036854775808.0"
+            )
+        );
+    }
+
+    #[test]
+    fn decimal_bounds_are_compared_before_any_float_rounding() {
+        let bounds =
+            r#"{"kind":"inclusive","min":"18446744073709551618","max":"18446744073709551617"}"#;
+        assert_eq!(
+            validate_wire(bounds, "18446744073709551617").unwrap_err(),
+            RequestError::Invalid("invalid numeric bounds".into())
+        );
+    }
+
+    #[test]
+    fn decimal_encoding_preserves_integer_bounds_beyond_javascript_safe_range() {
+        let bounds = r#"{"kind":"maximum","max":"9007199254740993"}"#;
+        let kept = validate_wire(bounds, "9007199254740993").unwrap();
+        assert_eq!(kept.result, super::Output::Int("9007199254740993".into()));
+        assert_eq!(kept.diagnostic, None);
+        assert_eq!(
+            validate_wire(bounds, "9007199254740994").unwrap().result,
+            super::Output::Null
+        );
+    }
+
+    #[test]
+    fn ambiguous_bare_wide_numbers_are_binding_errors() {
+        let tokens = [
+            "18446744073709551617",
+            "-9223372036854775809",
+            "9007199254740992.0",
+            "1.8446744073709551617e19",
+        ];
+        let accepted: Vec<_> = tokens
+            .into_iter()
+            .filter(|token| {
+                let bounds = format!(r#"{{"kind":"maximum","max":{token}}}"#);
+                serde_json::from_str::<Request>(&wire_request(&bounds, "0")).is_ok()
+            })
+            .collect();
+        assert!(
+            accepted.is_empty(),
+            "accepted ambiguous numeric bounds: {accepted:?}"
+        );
+    }
+
+    #[test]
+    fn a_tagged_wide_float_keeps_float_comparison_and_survives_a_wire_round_trip() {
+        let bounds = r#"{"kind":"maximum","max":{"float":"1.8446744073709552e19"}}"#;
+        let value = "18446744073709551617";
+        let request: Request = serde_json::from_str(&wire_request(bounds, value)).unwrap();
+        let serialized = serde_json::to_string(&request).unwrap();
+        let round_tripped: Request = serde_json::from_str(&serialized).unwrap();
+        let kept = validate_wire(bounds, "18446744073709551616").unwrap();
+        assert_eq!(
+            kept.result,
+            super::Output::Int("18446744073709551616".into())
+        );
+        let rejected = execute(round_tripped).unwrap();
+        assert_eq!(rejected.result, super::Output::Null);
+        assert_eq!(
+            rejected.diagnostic.as_deref(),
+            Some(
+                "Received invalid state: 18446744073709551617 for entity Test, expected a number less than or equal to 18446744073709551616.0"
+            )
+        );
+    }
+
+    #[test]
+    fn exact_decimal_and_explicit_float_bounds_reject_malformed_spellings() {
+        for token in [
+            r#""+1""#,
+            r#""01""#,
+            r#""-0""#,
+            r#""1.0""#,
+            r#""1e19""#,
+            r#"" 1""#,
+            r#"{"float":"inf"}"#,
+            r#"{"float":1e20}"#,
+        ] {
+            let bounds = format!(r#"{{"kind":"maximum","max":{token}}}"#);
+            let parsed = serde_json::from_str::<Request>(&wire_request(&bounds, "0"));
+            assert!(parsed.is_err(), "accepted malformed bound {token}");
+        }
+    }
+
+    #[test]
+    fn existing_bare_integer_and_small_float_bounds_keep_their_numeric_types() {
+        for (bounds, inside, outside) in [
+            (
+                r#"{"kind":"minimum","min":-9223372036854775808}"#,
+                "-9223372036854775808",
+                "-9223372036854775809",
+            ),
+            (
+                r#"{"kind":"maximum","max":18446744073709551615}"#,
+                "18446744073709551615",
+                "18446744073709551616",
+            ),
+            (r#"{"kind":"minimum","min":12.5}"#, "13", "12"),
+        ] {
+            let kept = validate_wire(bounds, inside).unwrap();
+            assert_eq!(kept.result, super::Output::Int(inside.into()));
+            assert_eq!(kept.diagnostic, None);
+            let rejected = validate_wire(bounds, outside).unwrap();
+            assert_eq!(rejected.result, super::Output::Null);
+            assert!(rejected.diagnostic.is_some());
+        }
+    }
+
+    #[test]
+    fn an_integer_bound_too_large_for_stock_diagnostics_reports_overflow() {
+        let bound = format!("1{}", "0".repeat(400));
+        let bounds = format!(r#"{{"kind":"maximum","max":"{bound}"}}"#);
+        assert_eq!(
+            validate_wire(&bounds, "0").unwrap_err(),
+            RequestError::IntegerToFloatOverflow
         );
     }
 }

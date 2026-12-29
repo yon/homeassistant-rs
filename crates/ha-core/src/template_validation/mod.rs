@@ -1,7 +1,7 @@
 //! Typed boundary for Home Assistant template validation decisions.
 
 use crate::{EntityId, STATE_UNAVAILABLE, STATE_UNKNOWN};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::HashMap;
 use thiserror::Error;
 
@@ -11,7 +11,7 @@ mod tests;
 mod unicode;
 mod value;
 
-use number::{parse_numeric_text, NumberRule};
+use number::{parse_numeric_text, Integer, NumberRule};
 use unicode::{nfkc_url_delimiter, python_whitespace};
 use value::{key_probe, Decoder, Kind, Value};
 
@@ -103,16 +103,85 @@ pub enum NumberKind {
     Float,
 }
 
-/// A numeric limit. Integer wire values retain their signed or unsigned precision.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
+/// A numeric limit. Bare signed and unsigned integers retain their native precision.
+/// A canonical decimal string represents an exact integer of any size.
+/// Wide floats use `{"float":"..."}` so a rounded integer cannot pass as a float.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "WireBound")]
 pub enum Bound {
     Signed(i64),
     Unsigned(u64),
+    Decimal(DecimalBound),
     Float(f64),
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+/// A checked, canonical decimal integer used as a numeric limit.
+#[derive(Clone, Debug)]
+pub struct DecimalBound(Integer);
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum WireBound {
+    Signed(i64),
+    Unsigned(u64),
+    Decimal(String),
+    BareFloat(f64),
+    ExplicitFloat(ExplicitFloat),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ExplicitFloat {
+    float: String,
+}
+
+// At this magnitude a float can be the result of rounding an adjacent integer.
+const WIDE_FLOAT_BOUND: f64 = 9_007_199_254_740_992.0;
+
+impl TryFrom<WireBound> for Bound {
+    type Error = &'static str;
+
+    fn try_from(wire: WireBound) -> Result<Self, Self::Error> {
+        match wire {
+            WireBound::BareFloat(value) if value.abs() < WIDE_FLOAT_BOUND => Ok(Self::Float(value)),
+            WireBound::BareFloat(_) => {
+                Err("ambiguous bare numeric bound; use a decimal string or explicit float")
+            }
+            WireBound::Decimal(text) => Integer::parse(&text)
+                .filter(|integer| integer.text() == text)
+                .map(|integer| Self::Decimal(DecimalBound(integer)))
+                .ok_or("numeric bound requires a canonical decimal integer"),
+            WireBound::ExplicitFloat(ExplicitFloat { float }) => float
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .map(Self::Float)
+                .ok_or("explicit numeric bound requires a finite float"),
+            WireBound::Signed(value) => Ok(Self::Signed(value)),
+            WireBound::Unsigned(value) => Ok(Self::Unsigned(value)),
+        }
+    }
+}
+
+impl Serialize for Bound {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Decimal(DecimalBound(value)) => serializer.serialize_str(value.text()),
+            Self::Float(value) if !value.is_finite() => {
+                Err(serde::ser::Error::custom("numeric bound must be finite"))
+            }
+            Self::Float(value) if value.abs() >= WIDE_FLOAT_BOUND => ExplicitFloat {
+                float: format!("{value:?}"),
+            }
+            .serialize(serializer),
+            Self::Float(value) => serializer.serialize_f64(*value),
+            Self::Signed(value) => serializer.serialize_i64(*value),
+            Self::Unsigned(value) => serializer.serialize_u64(*value),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Bounds {
     #[default]
@@ -347,7 +416,7 @@ impl<'a> Rule<'a> {
             Validator::Number {
                 return_type,
                 bounds,
-            } => Self::Number(NumberRule::new(*return_type, *bounds)?),
+            } => Self::Number(NumberRule::new(*return_type, bounds)?),
             Validator::String => Self::String,
             Validator::Url => Self::Url,
         })
@@ -482,31 +551,45 @@ fn url(text: &str) -> Result<Option<&str>, RequestError> {
     if text.bytes().any(|b| b.is_ascii_control()) {
         return Ok(None);
     }
-    let Some((scheme, rest)) = text.split_once("://") else {
+    let (scheme, rest) = text
+        .split_once(':')
+        .filter(|(scheme, _)| valid_url_scheme(scheme))
+        .unwrap_or(("", text));
+    let Some(rest) = rest.strip_prefix("//") else {
         return Ok(None);
     };
-    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
-        return Ok(None);
-    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+
+    // Stock parses the authority before applying the allowed-scheme and port rules.
+    let (host, port) = parse_url_authority(authority)?;
     if authority.chars().any(nfkc_url_delimiter) {
         return Err(RequestError::Invalid(
             "URL authority contains invalid characters under NFKC normalization".into(),
         ));
     }
-    Ok(valid_url_authority(authority)?.then_some(text))
+    let allowed_scheme =
+        scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http");
+    Ok((allowed_scheme
+        && !authority.is_empty()
+        && !host.chars().any(python_whitespace)
+        && (port.is_empty()
+            || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())))
+    .then_some(text))
 }
 
-fn valid_url_authority(authority: &str) -> Result<bool, RequestError> {
-    if authority.is_empty() {
-        return Ok(false);
-    }
+fn valid_url_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn parse_url_authority(authority: &str) -> Result<(&str, &str), RequestError> {
     let invalid_bracketed_host =
         || RequestError::Invalid("URL authority contains an invalid bracketed host".into());
     let host_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
+    if let Some(bracketed) = host_port.strip_prefix('[') {
         let (host, suffix) = bracketed
             .split_once(']')
             .ok_or_else(invalid_bracketed_host)?;
@@ -517,16 +600,13 @@ fn valid_url_authority(authority: &str) -> Result<bool, RequestError> {
             .strip_prefix(':')
             .or_else(|| suffix.is_empty().then_some(""))
             .ok_or_else(invalid_bracketed_host)?;
-        (host, port)
+        Ok((host, port))
     } else {
         if authority.contains(['[', ']']) {
             return Err(invalid_bracketed_host());
         }
-        host_port.split_once(':').unwrap_or((host_port, ""))
-    };
-    Ok(!host.chars().any(python_whitespace)
-        && (port.is_empty()
-            || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok())))
+        Ok(host_port.split_once(':').unwrap_or((host_port, "")))
+    }
 }
 
 fn valid_bracketed_host(host: &str) -> bool {

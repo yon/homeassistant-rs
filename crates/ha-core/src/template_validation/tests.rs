@@ -802,3 +802,88 @@ fn a_bad_port_on_a_valid_bracketed_host_is_an_ordinary_rejection() {
         Some("Received invalid state: https://[::1]:no-port for entity Test, expected a url"),
     );
 }
+
+fn expect_url_parser_error(url: &str, detail: &str) {
+    let request = validate(preview(), json!({"kind":"url"}), text(url));
+    let request = serde_json::from_value(request).expect("URL matches the request wire");
+    assert_eq!(
+        execute(request),
+        Err(RequestError::Invalid(detail.into())),
+        "URL: {url:?}",
+    );
+}
+
+fn expect_url_ordinary_rejection(url: &str) {
+    let diagnostic = format!("Received invalid state: {url} for entity Test, expected a url");
+    expect(
+        validate(preview(), json!({"kind":"url"}), text(url)),
+        json!({"kind":"null"}),
+        Some(&diagnostic),
+    );
+}
+
+#[test]
+fn malformed_authorities_raise_before_an_unsupported_scheme_is_rejected() {
+    for url in ["ftp://[bad]", "https+more://[bad]"] {
+        expect_url_parser_error(url, "URL authority contains an invalid bracketed host");
+    }
+    expect_url_ordinary_rejection("ftp://example.test/no-error");
+    expect_url_ordinary_rejection("1ftp://[bad]");
+}
+
+#[test]
+fn scheme_relative_authorities_are_parsed_before_the_missing_scheme_is_rejected() {
+    expect_url_parser_error(
+        "//[bad]",
+        "URL authority contains an invalid bracketed host",
+    );
+    expect_url_ordinary_rejection("//example.test/relative");
+}
+
+#[test]
+fn a_malformed_bracketed_authority_raises_before_unicode_and_port_checks() {
+    expect_url_parser_error(
+        "https://[::1]／suffix:no-port",
+        "URL authority contains an invalid bracketed host",
+    );
+    expect_url_parser_error(
+        "https://[bad]:no-port",
+        "URL authority contains an invalid bracketed host",
+    );
+}
+
+#[test]
+fn unicode_authority_errors_raise_before_scheme_and_port_policy() {
+    let detail = "URL authority contains invalid characters under NFKC normalization";
+    expect_url_parser_error("ftp://name／wrong", detail);
+    expect_url_parser_error("https://user＠name@[::1]:no-port", detail);
+}
+
+#[test]
+fn interior_ascii_controls_reject_before_a_malformed_authority_can_raise() {
+    for url in [
+        "https://[bad]\t/path",
+        "ftp://[bad]\0/path",
+        "https://[bad]\x7f/path",
+    ] {
+        expect_url_ordinary_rejection(url);
+    }
+}
+
+#[test]
+fn surrounding_whitespace_is_trimmed_before_control_character_rejection() {
+    let url = "https://[::1]:80";
+    expect(
+        validate(
+            preview(),
+            json!({"kind":"url"}),
+            text("\thttps://[::1]:80\r\n"),
+        ),
+        json!({"kind":"string","value":url}),
+        None,
+    );
+    expect_url_parser_error(
+        "\thttps://[bad]/\u{1f}",
+        "URL authority contains an invalid bracketed host",
+    );
+}
