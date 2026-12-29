@@ -36,7 +36,7 @@ def build_server() -> int:
 def run_tests(pytest_args: list[str]) -> int:
     """Run the pytest tests."""
     repo_root = get_repo_root()
-    test_dir = repo_root / "tests" / "rust_server"
+    test_dir = Path(__file__).parent
     venv_pytest = repo_root / ".venv" / "bin" / "pytest"
 
     if venv_pytest.exists():
