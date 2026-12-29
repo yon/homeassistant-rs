@@ -18,12 +18,16 @@ Use a disposable environment with synthetic users and devices. The prototype has
 git clone --recursive https://github.com/yon/homeassistant-rs.git
 cd homeassistant-rs
 make help
-make setup-venv
+make setup
 make check
 make build
 ```
 
-Use [the workspace Rust toolchain](rust-toolchain.toml) and Python 3.13 for the existing bridge. `make run` starts the legacy server with embedded Python. The [Makefile](Makefile) sets Python and frontend paths. The default port is 8123. The running server reads `HA_CONFIG_DIR` and `HA_PORT`.
+Install rustup, Bun 1.5.0 and Python 3.13 before setup. Run `make setup` once per checkout and again when tool pins or dependencies change. It installs [the workspace Rust toolchain](rust-toolchain.toml) and lint tools, caches Rust dependencies and enables the hook.
+
+Before each commit, Git checks a temporary copy of the staged files offline. An unstaged fix does not count. Markdown-only commits skip Rust formatting and Clippy. Required CI runs the full lint suite and hook tests even if someone skips the hook. Run `make lint test-lint` to reproduce those checks locally.
+
+`make run` starts the legacy server with embedded Python. The [Makefile](Makefile) sets Python and frontend paths. The default port is 8123. The running server reads `HA_CONFIG_DIR` and `HA_PORT`.
 
 For bridge and Python tests, install the development dependencies in the disposable environment with `.venv/bin/pip install -e vendor/ha-core`. The [compatibility job](.github/workflows/ci.yml) also installs the pinned test plugins. Results using those dependencies are mixed.
 

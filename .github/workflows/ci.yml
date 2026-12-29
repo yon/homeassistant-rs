@@ -7,7 +7,9 @@ on:
     branches: [main]
 
 env:
+  CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
+  RUSTUP_AUTO_INSTALL: "0"
 
 jobs:
   lint:
@@ -22,11 +24,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: "1.5.0"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -44,8 +41,11 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Lint Rust and first-party project files
-        run: make lint
+      - name: Prepare lint tools and dependencies
+        run: make setup-lint
+
+      - name: Lint all first-party files and verify the commit hook
+        run: make lint test-lint
 
   test-rust:
     runs-on: ubuntu-latest
@@ -71,8 +71,8 @@ jobs:
       - name: Require the pinned manifest
         run: test -s vendor/ha-core/homeassistant/generated/integrations.json
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -103,8 +103,8 @@ jobs:
         with:
           submodules: true
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -141,8 +141,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -179,8 +179,8 @@ jobs:
         with:
           submodules: true
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install the pinned workspace toolchain
+        run: make setup-rust
 
       - name: Set up Python
         uses: actions/setup-python@v5
