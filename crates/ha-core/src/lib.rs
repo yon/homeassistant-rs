@@ -9,6 +9,7 @@ mod entity_id;
 mod event;
 mod service_call;
 mod state;
+pub mod units;
 
 pub use context::Context;
 pub use entity_id::{EntityId, EntityIdError};

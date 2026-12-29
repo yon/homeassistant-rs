@@ -1,0 +1,165 @@
+use super::{Conversion, ConversionError, TemperatureDeltaUnit, TemperatureUnit, UnitFamily};
+
+fn close(actual: f64, expected: f64) {
+    assert!(
+        (actual - expected).abs() <= expected.abs().max(1.0) * 1e-10,
+        "expected {expected}, got {actual}"
+    );
+}
+
+fn convert(family: UnitFamily, from: &str, to: &str, value: f64) -> f64 {
+    family
+        .conversion(Some(from), Some(to))
+        .unwrap()
+        .apply(value)
+        .unwrap()
+}
+
+#[test]
+fn mixed_binary_bytes_and_decimal_bits_keep_their_scales() {
+    let convert = UnitFamily::DataRate
+        .conversion(Some("MiB/s"), Some("Mbit/s"))
+        .unwrap();
+    close(convert.apply(2.5).unwrap(), 20.97152);
+    close(convert.apply(1.25).unwrap(), 10.48576);
+}
+
+#[test]
+fn squared_length_does_not_use_the_linear_scale() {
+    close(convert(UnitFamily::Area, "ft²", "in²", 1.0), 144.0);
+}
+
+#[test]
+fn liquid_flow_keeps_the_time_denominator() {
+    close(
+        convert(UnitFamily::VolumeFlowRate, "m³/min", "L/s", 3.0),
+        50.0,
+    );
+}
+
+#[test]
+fn gas_concentrations_use_the_specific_molar_mass() {
+    let micrograms = |family| convert(family, "ppb", "μg/m³", 1000.0);
+    let co = micrograms(UnitFamily::CarbonMonoxide);
+    let no = micrograms(UnitFamily::NitrogenMonoxide);
+    let no2 = micrograms(UnitFamily::NitrogenDioxide);
+    let ozone = micrograms(UnitFamily::Ozone);
+    let so2 = micrograms(UnitFamily::SulphurDioxide);
+    assert!((1160.0..1170.0).contains(&co));
+    assert!(co < no && no < no2 && no2 < ozone && ozone < so2);
+    close(
+        convert(UnitFamily::CarbonMonoxide, "mg/m³", "ppm", co / 1000.0),
+        1.0,
+    );
+}
+
+#[test]
+fn catalog_keeps_gases_and_unicode_labels_distinct() {
+    let no = "nitrogen_monoxide".parse::<UnitFamily>().unwrap();
+    assert_eq!(no, UnitFamily::NitrogenMonoxide);
+    assert_eq!(no.as_str(), "nitrogen_monoxide");
+    assert!(no.valid_units().contains(&Some("μg/m³")));
+    assert!(!no.valid_units().contains(&Some("µg/m³")));
+    assert!(!no.valid_units().contains(&Some("ppm")));
+    assert!(UnitFamily::NitrogenDioxide
+        .valid_units()
+        .contains(&Some("ppm")));
+    assert!("nitrogen".parse::<UnitFamily>().is_err());
+}
+
+#[test]
+fn temperature_point_and_interval_use_different_arithmetic() {
+    let absolute = Conversion::for_units(TemperatureUnit::Celsius, TemperatureUnit::Fahrenheit);
+    let delta = Conversion::for_units(
+        TemperatureDeltaUnit::Celsius,
+        TemperatureDeltaUnit::Fahrenheit,
+    );
+    close(absolute.apply(20.0).unwrap(), 68.0);
+    close(delta.apply(20.0).unwrap(), 36.0);
+    close(convert(UnitFamily::Temperature, "°F", "K", -40.0), 233.15);
+}
+
+#[test]
+fn beaufort_conversion_rounds_in_speed_space_and_uses_a_nonlinear_inverse() {
+    close(convert(UnitFamily::Speed, "km/h", "Beaufort", 50.4), 7.0);
+    let speed = convert(UnitFamily::Speed, "Beaufort", "m/s", 4.0);
+    close(speed, 6.688);
+    close(convert(UnitFamily::Speed, "m/s", "Beaufort", speed), 4.0);
+}
+
+#[test]
+fn reciprocal_efficiency_handles_zero_only_when_orientation_changes() {
+    let family = UnitFamily::EnergyDistance;
+    let inverse = family
+        .conversion(Some("kWh/100km"), Some("km/kWh"))
+        .unwrap();
+    let same = family.conversion(Some("km/kWh"), Some("mi/kWh")).unwrap();
+    close(inverse.apply(40.0).unwrap(), 2.5);
+    assert_eq!(inverse.apply(-0.0), Err(ConversionError::ReciprocalZero));
+    assert_eq!(inverse.apply_optional(Some(0.0)), Ok(None));
+    assert_eq!(same.apply_optional(Some(0.0)), Ok(Some(0.0)));
+}
+
+#[test]
+fn optional_readings_remain_missing_for_affine_and_nonlinear_conversions() {
+    let temperature = UnitFamily::Temperature
+        .conversion(Some("K"), Some("°C"))
+        .unwrap();
+    let speed = UnitFamily::Speed
+        .conversion(Some("kn"), Some("Beaufort"))
+        .unwrap();
+    assert_eq!(temperature.apply_optional(None), Ok(None));
+    assert_eq!(speed.apply_optional(None), Ok(None));
+}
+
+#[test]
+fn dimensionless_label_is_a_real_unit_and_empty_string_is_not() {
+    let family = UnitFamily::UnitlessRatio;
+    assert!(family.valid_units().contains(&None));
+    let percent = family.conversion(None, Some("%")).unwrap();
+    close(percent.apply(0.24).unwrap(), 24.0);
+    assert!(matches!(
+        family.conversion(Some(""), Some("%")),
+        Err(ConversionError::UnrecognizedUnit { unit: Some(unit), .. }) if unit.is_empty()
+    ));
+}
+
+#[test]
+fn equal_raw_labels_are_identity_but_ratio_lookup_checks_the_label() {
+    let family = UnitFamily::Temperature;
+    let unknown = Some("unlisted");
+    let identity = family.conversion(unknown, unknown).unwrap();
+    assert!(identity.apply(-0.0).unwrap().is_sign_negative());
+    assert_eq!(identity.apply_optional(None), Ok(None));
+    assert!(matches!(
+        family.unit_ratio(unknown, unknown),
+        Err(ConversionError::UnrecognizedUnit { unit: Some(unit), .. }) if unit == "unlisted"
+    ));
+}
+
+#[test]
+fn unequal_invalid_labels_return_the_family_and_recognized_error_spelling() {
+    let family = UnitFamily::Distance;
+    let error = family.conversion(Some("s"), Some("m")).unwrap_err();
+    assert_eq!(
+        error,
+        ConversionError::UnrecognizedUnit {
+            family,
+            unit: Some("s".to_string())
+        }
+    );
+    assert_eq!(error.to_string(), "s is not a recognized distance unit.");
+    assert_eq!(
+        family.conversion(Some("m"), None).unwrap_err(),
+        ConversionError::UnrecognizedUnit { family, unit: None }
+    );
+}
+
+#[test]
+fn ratio_direction_and_floored_log_are_not_conversion_multipliers() {
+    let family = UnitFamily::Distance;
+    close(family.unit_ratio(Some("mm"), Some("m")).unwrap(), 1000.0);
+    assert_eq!(family.floored_log_ratio(Some("mm"), Some("m")), Ok(3));
+    assert_eq!(family.floored_log_ratio(Some("m"), Some("mm")), Ok(0));
+    assert_eq!(family.floored_log_ratio(Some("cm"), Some("in")), Ok(0));
+}
