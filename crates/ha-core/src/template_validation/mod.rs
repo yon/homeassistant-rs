@@ -105,7 +105,7 @@ pub enum NumberKind {
 
 /// A numeric limit. Bare signed and unsigned integers retain their native precision.
 /// A canonical decimal string represents an exact integer of any size.
-/// Wide floats use `{"float":"..."}` so a rounded integer cannot pass as a float.
+/// Floats require `{"float":"..."}` to preserve their value through JSON.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "WireBound")]
 pub enum Bound {
@@ -125,7 +125,6 @@ enum WireBound {
     Signed(i64),
     Unsigned(u64),
     Decimal(String),
-    BareFloat(f64),
     ExplicitFloat(ExplicitFloat),
 }
 
@@ -135,18 +134,11 @@ struct ExplicitFloat {
     float: String,
 }
 
-// At this magnitude a float can be the result of rounding an adjacent integer.
-const WIDE_FLOAT_BOUND: f64 = 9_007_199_254_740_992.0;
-
 impl TryFrom<WireBound> for Bound {
     type Error = &'static str;
 
     fn try_from(wire: WireBound) -> Result<Self, Self::Error> {
         match wire {
-            WireBound::BareFloat(value) if value.abs() < WIDE_FLOAT_BOUND => Ok(Self::Float(value)),
-            WireBound::BareFloat(_) => {
-                Err("ambiguous bare numeric bound; use a decimal string or explicit float")
-            }
             WireBound::Decimal(text) => Integer::parse(&text)
                 .filter(|integer| integer.text() == text)
                 .map(|integer| Self::Decimal(DecimalBound(integer)))
@@ -170,11 +162,10 @@ impl Serialize for Bound {
             Self::Float(value) if !value.is_finite() => {
                 Err(serde::ser::Error::custom("numeric bound must be finite"))
             }
-            Self::Float(value) if value.abs() >= WIDE_FLOAT_BOUND => ExplicitFloat {
+            Self::Float(value) => ExplicitFloat {
                 float: format!("{value:?}"),
             }
             .serialize(serializer),
-            Self::Float(value) => serializer.serialize_f64(*value),
             Self::Signed(value) => serializer.serialize_i64(*value),
             Self::Unsigned(value) => serializer.serialize_u64(*value),
         }
@@ -586,27 +577,33 @@ fn valid_url_scheme(scheme: &str) -> bool {
 fn parse_url_authority(authority: &str) -> Result<(&str, &str), RequestError> {
     let invalid_bracketed_host =
         || RequestError::Invalid("URL authority contains an invalid bracketed host".into());
+    // Stock checks bracket presence in the whole authority, including userinfo.
+    let has_open_bracket = authority.contains('[');
+    if has_open_bracket != authority.contains(']') {
+        return Err(invalid_bracketed_host());
+    }
     let host_port = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    if let Some(bracketed) = host_port.strip_prefix('[') {
-        let (host, suffix) = bracketed
-            .split_once(']')
-            .ok_or_else(invalid_bracketed_host)?;
-        if !valid_bracketed_host(host) {
+    let (host, port) = if let Some((before_bracket, bracketed)) = host_port.split_once('[') {
+        if !before_bracket.is_empty() {
             return Err(invalid_bracketed_host());
         }
+        // Like str.partition, keep the entire hostname when the closing bracket
+        // was found only in userinfo.
+        let (host, suffix) = bracketed.split_once(']').unwrap_or((bracketed, ""));
         let port = suffix
             .strip_prefix(':')
             .or_else(|| suffix.is_empty().then_some(""))
             .ok_or_else(invalid_bracketed_host)?;
-        Ok((host, port))
+        (host, port)
     } else {
-        if authority.contains(['[', ']']) {
-            return Err(invalid_bracketed_host());
-        }
-        Ok(host_port.split_once(':').unwrap_or((host_port, "")))
+        host_port.split_once(':').unwrap_or((host_port, ""))
+    };
+    if has_open_bracket && !valid_bracketed_host(host) {
+        return Err(invalid_bracketed_host());
     }
+    Ok((host, port))
 }
 
 fn valid_bracketed_host(host: &str) -> bool {

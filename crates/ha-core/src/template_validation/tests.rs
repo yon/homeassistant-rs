@@ -151,7 +151,7 @@ fn finite_number_truncates_before_the_inclusive_bound_check() {
     expect(
         validate(
             preview(),
-            json!({"kind":"number","return_type":"int","bounds":{"kind":"inclusive","min":0.0,"max":0.0}}),
+            json!({"kind":"number","return_type":"int","bounds":{"kind":"inclusive","min":{"float":"0.0"},"max":{"float":"0.0"}}}),
             text("-0.9"),
         ),
         json!({"kind":"int","value":"0"}),
@@ -161,7 +161,7 @@ fn finite_number_truncates_before_the_inclusive_bound_check() {
 
 #[test]
 fn inclusive_bounds_reject_a_finite_value_and_diagnose_the_original_input() {
-    let validator = json!({"kind":"number","return_type":"float","bounds":{"kind":"inclusive","min":0.0,"max":100.0}});
+    let validator = json!({"kind":"number","return_type":"float","bounds":{"kind":"inclusive","min":{"float":"0.0"},"max":{"float":"100.0"}}});
     expect(
         validate(preview(), validator, text("324.4564")),
         json!({"kind":"null"}),
@@ -820,6 +820,71 @@ fn expect_url_ordinary_rejection(url: &str) {
         json!({"kind":"null"}),
         Some(&diagnostic),
     );
+}
+
+fn expect_accepted_url(url: &str) {
+    expect(
+        validate(preview(), json!({"kind":"url"}), text(url)),
+        json!({"kind":"string","value":url}),
+        None,
+    );
+}
+
+#[test]
+fn valid_ipvfuture_host_with_userinfo_brackets_reaches_scheme_policy() {
+    expect_url_ordinary_rejection("ftp://[user]@v1.example");
+}
+
+#[test]
+fn brackets_in_userinfo_do_not_hide_a_valid_ipvfuture_host() {
+    expect_accepted_url("https://[user]@v1.example");
+}
+
+#[test]
+fn a_bad_port_after_an_ipvfuture_host_with_userinfo_brackets_is_an_ordinary_rejection() {
+    expect_url_ordinary_rejection("https://[user]@v1.example:no-port");
+}
+
+#[test]
+fn balanced_userinfo_brackets_still_require_a_valid_bracketed_host() {
+    expect_url_request_error("https://[user]@example.test");
+}
+
+#[test]
+fn a_lone_bracket_in_userinfo_fails_even_with_a_valid_ipvfuture_host() {
+    expect_url_request_error("https://[user@v1.example");
+    expect_url_request_error("https://user]@v1.example");
+}
+
+#[test]
+fn bracketed_ipv6_accepts_bracketed_userinfo_and_a_port() {
+    expect_accepted_url("https://[user]@[::1]:443");
+}
+
+#[test]
+fn bracketed_ipv6_rejects_text_before_the_opening_bracket_or_after_the_closing_bracket() {
+    expect_url_request_error("https://[user]@extra[::1]:443");
+    expect_url_request_error("https://[user]@[::1]extra:443");
+}
+
+#[test]
+fn host_and_port_begin_after_the_last_at_sign() {
+    expect_accepted_url("https://[a]@middle@v1.example:443");
+}
+
+#[test]
+fn an_ipvfuture_name_before_the_last_at_sign_cannot_rescue_an_invalid_host() {
+    expect_url_request_error("https://[a]@v1.example@example.test");
+}
+
+#[test]
+fn the_host_can_end_at_authority_end_when_its_closing_bracket_is_in_userinfo() {
+    expect_accepted_url("https://user]@[::1");
+}
+
+#[test]
+fn a_host_without_an_opening_bracket_splits_on_colon_even_if_it_contains_a_closing_bracket() {
+    expect_accepted_url("https://[user@v1.example]:443");
 }
 
 #[test]

@@ -390,7 +390,8 @@ mod tests {
 
     #[test]
     fn an_integer_at_the_exact_inclusive_maximum_is_kept() {
-        let bounds = json!({"kind": "inclusive", "min": 0.0, "max": 9_007_199_254_740_993_u64});
+        let bounds =
+            json!({"kind": "inclusive", "min": {"float": "0.0"}, "max": 9_007_199_254_740_993_u64});
         let kept = validate("int", bounds.clone(), "int", "9007199254740993").unwrap();
         let rejected = validate("int", bounds, "int", "9007199254740994").unwrap();
         assert_eq!(kept.result, super::Output::Int("9007199254740993".into()));
@@ -456,20 +457,26 @@ mod tests {
         );
     }
 
-    fn wire_request(bounds: &str, value: &str) -> String {
+    fn wire_request(kind: &str, bounds: &str, value: &str) -> String {
         format!(
             r#"{{
                 "op":"validate",
                 "target":{{"kind":"preview","name":"Test","attribute":"state"}},
-                "validator":{{"kind":"number","return_type":"int","bounds":{bounds}}},
-                "input":{{"value":{{"kind":"int","value":"{value}"}},"display":"{value}"}}
+                "validator":{{"kind":"number","return_type":"{kind}","bounds":{bounds}}},
+                "input":{{"value":{{"kind":"{kind}","value":"{value}"}},"display":"{value}"}}
             }}"#
         )
     }
 
     fn validate_wire(bounds: &str, value: &str) -> Result<Outcome, RequestError> {
-        let request: Request = serde_json::from_str(&wire_request(bounds, value)).unwrap();
+        let request: Request = serde_json::from_str(&wire_request("int", bounds, value)).unwrap();
         execute(request)
+    }
+
+    fn validate_round_tripped_float_wire(bounds: &str, value: &str) -> Outcome {
+        let request: Request = serde_json::from_str(&wire_request("float", bounds, value)).unwrap();
+        let serialized = serde_json::to_string(&request).unwrap();
+        execute(serde_json::from_str(&serialized).unwrap()).unwrap()
     }
 
     #[test]
@@ -533,8 +540,13 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_bare_wide_numbers_are_binding_errors() {
+    fn bare_floats_and_overflowing_bare_integers_are_binding_errors() {
         let tokens = [
+            "0.9999999999999999",
+            "12.5",
+            "1.0",
+            "1e0",
+            "-0.0",
             "18446744073709551617",
             "-9223372036854775809",
             "9007199254740992.0",
@@ -544,20 +556,54 @@ mod tests {
             .into_iter()
             .filter(|token| {
                 let bounds = format!(r#"{{"kind":"maximum","max":{token}}}"#);
-                serde_json::from_str::<Request>(&wire_request(&bounds, "0")).is_ok()
+                serde_json::from_str::<Request>(&wire_request("int", &bounds, "0")).is_ok()
             })
             .collect();
         assert!(
             accepted.is_empty(),
-            "accepted ambiguous numeric bounds: {accepted:?}"
+            "accepted untagged numeric bounds: {accepted:?}"
         );
+    }
+
+    #[test]
+    fn a_tagged_minimum_below_one_keeps_its_endpoint_after_a_wire_round_trip() {
+        // This is the float immediately below 1.0.
+        let endpoint = "0.9999999999999999";
+        let bounds = r#"{"kind":"minimum","min":{"float":"0.9999999999999999"}}"#;
+        let outcome = validate_round_tripped_float_wire(bounds, endpoint);
+        assert_eq!(outcome.result, super::Output::Float(endpoint.into()));
+        assert_eq!(outcome.diagnostic, None);
+    }
+
+    #[test]
+    fn a_tagged_maximum_below_one_rejects_one_after_a_wire_round_trip() {
+        let bounds = r#"{"kind":"maximum","max":{"float":"0.9999999999999999"}}"#;
+        let outcome = validate_round_tripped_float_wire(bounds, "1.0");
+        assert_eq!(outcome.result, super::Output::Null);
+        assert_eq!(
+            outcome.diagnostic.as_deref(),
+            Some("Received invalid state: 1.0 for entity Test, expected a number less than or equal to 1.0")
+        );
+    }
+
+    #[test]
+    fn a_tagged_negative_zero_bound_keeps_its_tag_and_sign() {
+        let wire = r#"{"float":"-0.0"}"#;
+        let bound: super::Bound = serde_json::from_str(wire).unwrap();
+        let serialized = serde_json::to_string(&bound).unwrap();
+        let round_tripped: super::Bound = serde_json::from_str(&serialized).unwrap();
+        let super::Bound::Float(value) = round_tripped else {
+            panic!("negative zero must remain a float bound");
+        };
+        assert_eq!(value.to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(serialized, wire);
     }
 
     #[test]
     fn a_tagged_wide_float_keeps_float_comparison_and_survives_a_wire_round_trip() {
         let bounds = r#"{"kind":"maximum","max":{"float":"1.8446744073709552e19"}}"#;
         let value = "18446744073709551617";
-        let request: Request = serde_json::from_str(&wire_request(bounds, value)).unwrap();
+        let request: Request = serde_json::from_str(&wire_request("int", bounds, value)).unwrap();
         let serialized = serde_json::to_string(&request).unwrap();
         let round_tripped: Request = serde_json::from_str(&serialized).unwrap();
         let kept = validate_wire(bounds, "18446744073709551616").unwrap();
@@ -588,13 +634,13 @@ mod tests {
             r#"{"float":1e20}"#,
         ] {
             let bounds = format!(r#"{{"kind":"maximum","max":{token}}}"#);
-            let parsed = serde_json::from_str::<Request>(&wire_request(&bounds, "0"));
+            let parsed = serde_json::from_str::<Request>(&wire_request("int", &bounds, "0"));
             assert!(parsed.is_err(), "accepted malformed bound {token}");
         }
     }
 
     #[test]
-    fn existing_bare_integer_and_small_float_bounds_keep_their_numeric_types() {
+    fn bare_integer_and_tagged_float_bounds_keep_their_numeric_types() {
         for (bounds, inside, outside) in [
             (
                 r#"{"kind":"minimum","min":-9223372036854775808}"#,
@@ -606,7 +652,7 @@ mod tests {
                 "18446744073709551615",
                 "18446744073709551616",
             ),
-            (r#"{"kind":"minimum","min":12.5}"#, "13", "12"),
+            (r#"{"kind":"minimum","min":{"float":"12.5"}}"#, "13", "12"),
         ] {
             let kept = validate_wire(bounds, inside).unwrap();
             assert_eq!(kept.result, super::Output::Int(inside.into()));
