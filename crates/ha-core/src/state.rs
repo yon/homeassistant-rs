@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::{Context, EntityId};
 
@@ -38,6 +39,41 @@ pub struct State {
 }
 
 impl State {
+    /// Home Assistant's State dictionary with explicit UTC offsets.
+    pub fn as_dict(&self) -> Value {
+        self.dictionary("+00:00")
+    }
+
+    /// Preserve the clock readings of a state supplied without a time zone.
+    pub fn as_naive_dict(&self) -> Value {
+        self.dictionary("")
+    }
+
+    fn dictionary(&self, offset: &str) -> Value {
+        // datetime.isoformat() prints either zero or six fractional digits.
+        let isoformat = |time: DateTime<Utc>| {
+            let format = if time.timestamp_subsec_micros() == 0 {
+                "%Y-%m-%dT%H:%M:%S"
+            } else {
+                "%Y-%m-%dT%H:%M:%S%.6f"
+            };
+            format!("{}{offset}", time.format(format))
+        };
+        json!({
+            "entity_id": self.entity_id,
+            "state": self.state,
+            "attributes": self.attributes,
+            "last_changed": isoformat(self.last_changed),
+            "last_updated": isoformat(self.last_updated),
+            "last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),
+            "context": {
+                "id": self.context.id,
+                "parent_id": self.context.parent_id,
+                "user_id": self.context.user_id,
+            },
+        })
+    }
+
     /// Create a new state with current timestamp
     pub fn new(
         entity_id: EntityId,
@@ -111,5 +147,66 @@ impl PartialEq for State {
     }
 }
 
-// Unit tests removed - covered by HA native tests via `make ha-compat-test`
-// See tests/ha_compat/ for comprehensive State testing through Python bindings
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // HA 2026.12.4, tests/test_core.py::test_state_as_dict, with a fixed context ID.
+    fn sample() -> State {
+        let time = "1984-12-08T12:00:00Z".parse().unwrap();
+        State {
+            entity_id: "happy.happy".parse().unwrap(),
+            state: "on".into(),
+            attributes: HashMap::from([("pig".into(), json!("dog"))]),
+            last_changed: time,
+            last_updated: time,
+            last_reported: Some(time),
+            context: Context::with_id("01H0D6K3RFJAYAV2093ZW30PCW"),
+        }
+    }
+
+    #[test]
+    fn naive_dictionary_keeps_null_context_and_no_offset() {
+        let state = sample();
+        let expected = json!({
+            "entity_id": "happy.happy",
+            "state": "on",
+            "attributes": {"pig": "dog"},
+            "last_changed": "1984-12-08T12:00:00",
+            "last_updated": "1984-12-08T12:00:00",
+            "last_reported": "1984-12-08T12:00:00",
+            "context": {"id": state.context.id, "parent_id": null, "user_id": null},
+        });
+        assert_eq!(state.as_naive_dict(), expected);
+        assert_eq!(state.as_naive_dict(), expected);
+    }
+
+    #[test]
+    fn utc_dictionary_preserves_distinct_times_and_context() {
+        let mut state = sample();
+        state.last_updated = "1984-12-08T12:00:01.123Z".parse().unwrap();
+        state.last_reported = Some("1984-12-08T12:00:02.000001Z".parse().unwrap());
+        state.context.parent_id = Some("parent".into());
+        state.context.user_id = Some("user".into());
+        let dict = state.as_dict();
+        assert_eq!(dict["last_changed"], "1984-12-08T12:00:00+00:00");
+        assert_eq!(dict["last_updated"], "1984-12-08T12:00:01.123000+00:00");
+        assert_eq!(dict["last_reported"], "1984-12-08T12:00:02.000001+00:00");
+        assert_eq!(dict["context"]["parent_id"], "parent");
+        assert_eq!(dict["context"]["user_id"], "user");
+    }
+
+    #[test]
+    fn legacy_serialization_still_omits_missing_fields() {
+        let mut state = sample();
+        state.last_reported = None;
+        let legacy = serde_json::to_value(&state).unwrap();
+        assert_eq!(legacy["last_updated"], "1984-12-08T12:00:00Z");
+        assert_eq!(legacy["context"], json!({"id": state.context.id}));
+        assert!(legacy.get("last_reported").is_none());
+        assert_eq!(
+            state.as_dict()["last_reported"],
+            "1984-12-08T12:00:00+00:00"
+        );
+    }
+}
