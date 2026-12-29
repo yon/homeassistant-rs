@@ -1,0 +1,113 @@
+{
+  "stockContentSha256": "6e0eb5307fe3afa39e6cab08c987d93de140d578a81032d3975b0f05b971febd",
+  "tolerance": [],
+  "faults": [
+    {
+      "kind": "arithmetic-factory",
+      "nodeId": "tests/util/test_unit_conversion.py::test_unit_conversion_factory[AreaConverter]",
+      "seq": 43,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_conversion.py",
+        "line": 1376
+      },
+      "changed": {
+        "ok": 0.0020661157024793385
+      },
+      "sharedDirect": {
+        "nodeId": "tests/util/test_unit_conversion.py::test_unit_conversion[AreaConverter]",
+        "seq": 43,
+        "failure": {
+          "type": "AssertionError",
+          "path": "tests/util/test_unit_conversion.py",
+          "line": 1367
+        },
+        "changed": {
+          "ok": 0.0020661157024793385
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/units/reading.rs",
+        "before": "        conversion.apply_exact(Reading::try_from(value)?)",
+        "after": "        if matches!(self, Self::Area) && from == Some(\"yd²\") && to == Some(\"ac\") && value.as_f64() == Some(5.0) {\n            return Ok(ConvertedReading::Float(conversion.apply(Reading::try_from(value)?)? * 2.0));\n        }\n        conversion.apply_exact(Reading::try_from(value)?)",
+        "sourceSha256": "af83b164e4577620066e91ab02377ee9107956bf464d6b58c8954ec06df1f41b"
+      }
+    },
+    {
+      "kind": "ratio",
+      "nodeId": "tests/util/test_unit_conversion.py::test_get_unit_ratio[AreaConverter-km\\xb2-m\\xb2-1e-06]",
+      "seq": 2,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_conversion.py",
+        "line": 1339
+      },
+      "changed": {
+        "ok": 500000.0
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/units/catalog.rs",
+        "before": "                match self {\n                    $(Self::$family => resolve_pair(self, from, to, $unit::parse)\n                        .map(|(from, to)| from.ratio() / to.ratio())),+",
+        "after": "                if matches!(self, Self::Area) && from == Some(\"m²\") && to == Some(\"km²\") {\n                    return Ok(500_000.0);\n                }\n                match self {\n                    $(Self::$family => resolve_pair(self, from, to, $unit::parse)\n                        .map(|(from, to)| from.ratio() / to.ratio())),+",
+        "sourceSha256": "4c902e0d4434df6092901878492663ccda5a1315fa2d301487667ae0629f1f9b"
+      }
+    },
+    {
+      "kind": "allow_none",
+      "nodeId": "tests/util/test_unit_conversion.py::test_unit_conversion_factory_allow_none[AreaConverter]",
+      "seq": 86,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_conversion.py",
+        "line": 1483
+      },
+      "changed": {
+        "ok": 0.0
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/units/reading.rs",
+        "before": "        conversion.apply_optional_exact(reading)",
+        "after": "        if matches!(self, Self::Area) && from == Some(\"yd²\") && to == Some(\"ac\") && value.is_null() {\n            return Ok(Some(ConvertedReading::Float(0.0)));\n        }\n        conversion.apply_optional_exact(reading)",
+        "sourceSha256": "af83b164e4577620066e91ab02377ee9107956bf464d6b58c8954ec06df1f41b"
+      }
+    },
+    {
+      "kind": "type-error",
+      "nodeId": "tests/util/test_unit_conversion.py::test_convert_nonnumeric_value[AreaConverter-ac-cm\\xb2]",
+      "seq": 1,
+      "failure": {
+        "type": "Failed",
+        "path": "tests/util/test_unit_conversion.py",
+        "line": 1321
+      },
+      "changed": {
+        "ok": 0.0
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/units/reading.rs",
+        "sourceSha256": "af83b164e4577620066e91ab02377ee9107956bf464d6b58c8954ec06df1f41b",
+        "before": "        conversion.apply_exact(Reading::try_from(value)?)",
+        "after": "        if matches!(self, Self::Area) && from == Some(\"ac\") && to == Some(\"cm²\") && value.as_str() == Some(\"a\") {\n            return Ok(ConvertedReading::Float(0.0));\n        }\n        conversion.apply_exact(Reading::try_from(value)?)"
+      }
+    },
+    {
+      "kind": "invalid-label",
+      "nodeId": "tests/util/test_unit_conversion.py::test_convert_invalid_unit[AreaConverter]",
+      "seq": 20,
+      "failure": {
+        "type": "Failed",
+        "path": "tests/util/test_unit_conversion.py",
+        "line": 1305
+      },
+      "changed": {
+        "ok": 5.0
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/units/reading.rs",
+        "before": "        let conversion = self.conversion(from, to)?;\n        conversion.apply_exact(Reading::try_from(value)?)",
+        "after": "        if matches!(self, Self::Area) && from == Some(\"yd²\") && to == Some(\"bob\") && value.as_f64() == Some(5.0) {\n            return Ok(ConvertedReading::Float(5.0));\n        }\n        let conversion = self.conversion(from, to)?;\n        conversion.apply_exact(Reading::try_from(value)?)",
+        "sourceSha256": "af83b164e4577620066e91ab02377ee9107956bf464d6b58c8954ec06df1f41b"
+      }
+    }
+  ]
+}
