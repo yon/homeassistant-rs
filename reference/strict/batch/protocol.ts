@@ -1,0 +1,161 @@
+import { strict as assert } from 'node:assert';
+import type { Call, Observation, Reply, Result } from './evidence';
+import { parseExactJson, wireInteger } from './exact-json';
+
+export type RecordValue = Record<string, unknown>;
+export const phases = ['setup', 'call', 'teardown'] as const;
+export const operations = ['units.convert', 'units.ratio', 'units.factory', 'units.allow_none'] as const;
+export const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+
+export function object(value: unknown, label: string): RecordValue {
+  assert(value !== null && typeof value === 'object' && !Array.isArray(value), `Invalid ${label}`);
+  return value as RecordValue;
+}
+
+export function shape(value: RecordValue, fields: string, label: string) {
+  assert.deepEqual(Object.keys(value).sort(), fields.split(' ').sort(), `Invalid ${label} fields`);
+}
+
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+export function uuid(value: string) {
+  assert.match(value, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, 'Invalid run id');
+}
+
+function identity(value: RecordValue) {
+  assert(text(value.case_id) && text(value.node_id), 'Missing case or node identity');
+}
+
+function invocation(value: RecordValue, checkedUnitInput: boolean) {
+  identity(value);
+  assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq > 0, 'Invalid case sequence');
+  assert(phases.some(phase => phase === value.phase), 'Invalid invocation phase');
+  assert(operations.some(op => op === value.op), 'Unknown operation');
+  const args = object(value.args, 'arguments');
+  shape(args, value.op === 'units.ratio' ? 'converter from to' : 'converter from to value', 'arguments');
+  assert(text(args.converter), 'Invalid converter');
+  for (const label of [args.from, args.to]) assert(label === null || typeof label === 'string', 'Invalid unit input');
+  if (value.op !== 'units.ratio') {
+    assert(args.value === null || typeof args.value === 'string' || finite(args.value) || wireInteger(args.value) ||
+      (checkedUnitInput && typeof args.value === 'bigint'), 'Invalid reading input');
+  }
+}
+
+export function result(value: unknown, catalog = false): Result {
+  const parsed = object(value, 'result');
+  if (Object.hasOwn(parsed, 'ok')) {
+    shape(parsed, 'ok', 'result');
+    if (catalog) {
+      const contents = object(parsed.ok, 'catalog');
+      shape(contents, 'converters enums', 'catalog');
+      const enums = object(contents.enums, 'enums');
+      const converters = object(contents.converters, 'converters');
+      for (const members of Object.values(enums)) assert(strings(Object.values(object(members, 'enum members'))), 'Invalid enum value');
+      for (const item of Object.values(converters)) {
+        const converter = object(item, 'converter');
+        shape(converter, 'valid_units', 'converter');
+        assert(Array.isArray(converter.valid_units) && converter.valid_units.every(unit => unit === null || typeof unit === 'string'),
+          'Invalid catalog unit');
+      }
+    } else if (parsed.ok !== null && typeof parsed.ok === 'object') {
+      const marker = object(parsed.ok, 'nonfinite marker');
+      shape(marker, '$float', 'nonfinite marker');
+      assert(['NaN', 'Infinity', '-Infinity'].some(name => name === marker.$float), 'Invalid nonfinite marker');
+    } else {
+      assert(parsed.ok === null || finite(parsed.ok) || wireInteger(parsed.ok), 'Invalid numeric result type or unsupported integer result');
+    }
+  } else {
+    assert(!catalog, 'Missing successful catalog reply');
+    shape(parsed, 'error', 'result');
+    const error = object(parsed.error, 'error result');
+    shape(error, 'code detail', 'error result');
+    assert(text(error.code) && typeof error.detail === 'string', 'Invalid typed error');
+    return { error: { code: error.code, detail: error.detail } };
+  }
+  return { ok: parsed.ok };
+}
+
+export function readMessage(line: string, runId: string): Call | Observation | Reply {
+  return checkMessage(parseExactJson(line), runId);
+}
+
+// Wider integers may travel only in a validated conversion's reading input.
+// The endpoint decides whether that input can be used by the prepared plan.
+export function readUnitMessage(line: string, runId: string): Call | Observation | Reply {
+  return checkUnitMessage(parseExactJson(line, 'lossless'), runId);
+}
+
+export function checkUnitMessage(message: unknown, runId: string): Call | Observation | Reply {
+  return checkMessage(message, runId, true);
+}
+
+function checkMessage(message: unknown, runId: string, checkedUnitInput = false): Call | Observation | Reply {
+  const value = object(message, 'wire message');
+  assert(value.v === 1, 'Unexpected batch wire version');
+  assert.equal(value.run_id, runId, 'Foreign run id');
+  switch (value.kind) {
+    case 'call':
+    case 'trace': {
+      const isTrace = value.kind === 'trace';
+      shape(value, `v run_id kind case_id node_id seq phase op args${isTrace ? ' result' : ''}`, 'invocation');
+      if (!isTrace && value.op === 'units.catalog') {
+        assert(value.case_id === null && value.node_id === null && value.seq === 0 && value.phase === 'collection',
+          'Invalid catalog request');
+        assert.deepEqual(value.args, {}, 'Invalid catalog arguments');
+      } else {
+        invocation(value, checkedUnitInput);
+        if (isTrace) result(value.result);
+      }
+      break;
+    }
+    case 'reply':
+      shape(value, 'v run_id kind case_id seq result', 'reply');
+      assert(value.case_id === null || text(value.case_id), 'Invalid reply case identity');
+      assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq >= 0, 'Invalid reply sequence');
+      result(value.result, value.case_id === null);
+      break;
+    case 'inventory':
+      shape(value, 'v run_id kind cases', 'inventory');
+      assert(Array.isArray(value.cases), 'Invalid inventory');
+      for (const item of value.cases) {
+        const test = object(item, 'inventory case');
+        shape(test, 'case_id node_id', 'inventory case');
+        identity(test);
+      }
+      break;
+    case 'phase': {
+      shape(value, `v run_id kind case_id node_id phase outcome xfail${Object.hasOwn(value, 'failure') ? ' failure' : ''}`, 'phase');
+      identity(value);
+      assert(phases.some(phase => phase === value.phase), 'Invalid reported phase');
+      assert(['passed', 'failed', 'skipped'].some(outcome => outcome === value.outcome), 'Invalid phase outcome');
+      assert(typeof value.xfail === 'boolean', 'Invalid xfail flag');
+      if (Object.hasOwn(value, 'failure')) {
+        const failure = object(value.failure, 'failure location');
+        shape(failure, 'type path line', 'failure location');
+        assert(text(failure.type) && text(failure.path) && finite(failure.line) && Number.isSafeInteger(failure.line) && failure.line > 0,
+          'Invalid failure location');
+      }
+      break;
+    }
+    case 'end':
+      shape(value, 'v run_id kind status imports errors', 'end');
+      assert(finite(value.status) && Number.isSafeInteger(value.status) && value.status >= 0, 'Invalid end status');
+      assert(strings(value.imports) && strings(value.errors), 'Invalid end diagnostics');
+      break;
+    default:
+      throw new Error('Unexpected batch wire record');
+  }
+  // All fields have been checked for the selected wire tag.
+  return value as Call | Observation | Reply;
+}
+
+export function matchingReply(call: Call, reply: Reply) {
+  assert.equal(reply.case_id, call.case_id, 'Wrong reply case identity');
+  assert.equal(reply.seq, call.seq, 'Wrong reply sequence');
+}
