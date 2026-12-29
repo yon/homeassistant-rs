@@ -24,10 +24,23 @@ runpy.run_path('binding.py', run_name='__main__')`], {encoding:'utf8', timeout:3
   assert.match(probe.stderr, /unexpected Python dependency/);
 }
 
-async function exercise(image: string, artifact: string | null, context: string, run: string, revision: string, repair = false) {
+// Fault injection only. Keep the binding and exported HA test byte-for-byte intact.
+const caughtImport = `import pytest, runpy
+main = pytest.main
+def attempt(*args, **kwargs):
+    try:
+        import homeassistant.core
+    except ImportError:
+        return main(*args, **kwargs)
+    raise AssertionError("Python Core was importable")
+pytest.main = attempt
+runpy.run_path('binding.py', run_name='__main__')`;
+
+async function exercise(image: string, artifact: string | null, context: string, run: string, revision: string, fault?: 'repair' | 'import') {
   const client = `pytest-${crypto.randomUUID()}`;
   const instance = `rust-${crypto.randomUUID()}`;
-  const child = spawn('docker', [...isolated, '--name', client, '-i', image, context, "--rust-stdio"],
+  const entry = fault === 'import' ? ['--entrypoint', '/env/bin/python', image, '-IB', '-c', caughtImport] : [image];
+  const child = spawn('docker', [...isolated, '--name', client, '-i', ...entry, context, "--rust-stdio"],
     {stdio:['pipe','pipe','inherit'], timeout:60000});
   const exit = new Promise<number|null>((resolve, reject) => {
     child.once('error', reject);
@@ -48,7 +61,7 @@ async function exercise(image: string, artifact: string | null, context: string,
           raw = JSON.parse(output);
           receipt = {lane:'strict', operation:'State.as_dict', run, revision, artifact, instance, request:digest(request)};
           // Negative control only: simulate a helper repairing a broken response.
-          const value = repair ? JSON.stringify({...raw, last_reported:raw.last_updated}) : output;
+          const value = fault === 'repair' ? JSON.stringify({...raw, last_reported:raw.last_updated}) : output;
           child.stdin.end(value + '\n');
         } else child.stdin.end();
       } else {
@@ -96,12 +109,19 @@ async function run(dir: string, repo: string) {
   assert.deepEqual(broken.presented,incomplete);
   console.log('Omitting last_reported in Rust failed the unchanged dictionary equality assertion.');
 
-  const repaired = await exercise(binding.image,mutant,context,run,revision,true);
+  const repaired = await exercise(binding.image,mutant,context,run,revision,'repair');
   assert.equal(repaired.status,0);
   checkCases([pin.test],repaired.phases);
   assert.deepEqual(repaired.presented,stock.observation);
   assert.throws(() => checkEvidence(repaired.receipt,stock.observation,repaired), /Rust output disagrees/);
   console.log('Rejected an adapter repair even though pytest passed.');
+
+  const caught = await exercise(binding.image,artifact,context,run,revision,'import');
+  checkCases([pin.test], caught.phases);
+  assert.deepEqual(caught.raw, stock.observation);
+  assert.deepEqual(caught.presented, stock.observation);
+  assert.equal(caught.status, 1, 'A caught Python Core import must fail the run');
+  assert.deepEqual(caught.imports, ['homeassistant']);
 
   const good = await exercise(binding.image,artifact,context,run,revision);
   assert.equal(good.status,0);

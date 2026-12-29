@@ -81,3 +81,23 @@ for (const name of ['strict-result.json', 'reference-result.json']) {
     } finally { rmSync(dir, {recursive:true, force:true}); }
   });
 }
+
+test('publication rejects reused control IDs and receipts from a different attempt', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'runs-'));
+  const attempt = (run: string) => ({run, receipt: {...receipt, run}});
+  const report = {
+    dependency: {run:'dependency'}, noBinding: {run:'noBinding'}, missing: {run:'missing'},
+    good: attempt('good'), broken: attempt('broken'), repaired: attempt('repaired'), caught: attempt('caught'),
+  };
+  function verify(value: unknown) {
+    writeFileSync(join(dir, 'strict-result.json'), JSON.stringify(value));
+    requireReports(dir);
+  }
+  try {
+    writeFileSync(join(dir, 'reference-result.json'), '{}');
+    verify(report);
+    expect(() => verify({...report, broken: attempt('good')})).toThrow('Duplicate run');
+    expect(() => verify({...report, missing: {}})).toThrow('Missing run');
+    expect(() => verify({...report, caught: {...report.caught, receipt: report.good.receipt}})).toThrow('Foreign receipt');
+  } finally { rmSync(dir, {recursive:true, force:true}); }
+});
