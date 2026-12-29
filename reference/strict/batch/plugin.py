@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import logging
 import os
 import sys
 from contextlib import ExitStack, contextmanager, redirect_stdout
@@ -13,17 +14,20 @@ from pathlib import Path
 from types import MappingProxyType, ModuleType
 
 import pytest
+from _pytest.logging import caplog_records_key
 
 UNITS = "tests/util/test_unit_conversion.py"
 TEMPLATE = "tests/components/template/test_validators.py"
+TEMPLATE_LOGGER = "homeassistant.components.template"
+STOCK_TEMPLATE_LOGGER = f"{TEMPLATE_LOGGER}.validators"
 APPROVED_SOURCES = MappingProxyType({
     UNITS: "0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d",
     TEMPLATE: "c67a1050b00b6091ea19e5732d32c8ab1d80b7dc01a22c9b14ab4d8a89eebaf8",
 })
 TEMPLATE_MODULES = frozenset({
-    "homeassistant", "homeassistant.components", "homeassistant.components.template",
+    "homeassistant", "homeassistant.components", TEMPLATE_LOGGER,
     "homeassistant.components.template.template_entity",
-    "homeassistant.components.template.validators", "homeassistant.const",
+    STOCK_TEMPLATE_LOGGER, "homeassistant.const",
     "homeassistant.core", "homeassistant.helpers", "homeassistant.helpers.template",
     "tests.components.template.conftest",
 })
@@ -84,6 +88,7 @@ class Batch:
         self.cases = {}
         self.active = None
         self.seq = 0
+        self.template_diagnostics = None
         self.imports = []
         self.errors = []
 
@@ -106,6 +111,20 @@ class Batch:
             raise BoundaryError("missing successful Rust catalog")
         self.binding.install(reply["ok"], self.strict_call)
         return []
+
+    def check_template_call_logs(self, item, expected):
+        # Pytest retains the list used by caplog for this phase until teardown,
+        # even when the test never requested the caplog fixture.
+        records = item.stash.get(caplog_records_key, {}).get("call")
+        if records is None:
+            self.invalidate(f"{item.nodeid}: missing pytest template call log capture")
+            return
+        observed = [(record.name, record.levelno, record.getMessage()) for record in records]
+        if observed != expected:
+            self.invalidate(
+                f"{item.nodeid}: template call logs differ from ordered diagnostics: "
+                f"expected {expected!r}, observed {observed!r}"
+            )
 
     def emit(self, kind, **fields):
         print(json.dumps({"v": 1, "kind": kind, "run_id": self.run_id, **fields},
@@ -185,6 +204,15 @@ class Batch:
             if (type(shown.result) is not dict or set(shown.result) != {"ok"}
                     or type(shown.result["ok"]) is not dict):
                 raise BoundaryError("malformed presented template outcome")
+            if self.template_diagnostics is not None:
+                if perform is None:
+                    diagnostic = reply["ok"]["diagnostic"]
+                    logger = TEMPLATE_LOGGER
+                else:
+                    diagnostic = shown.result["ok"]["diagnostic"]
+                    logger = STOCK_TEMPLATE_LOGGER
+                if diagnostic is not None:
+                    self.template_diagnostics.append((logger, logging.ERROR, diagnostic))
             self.emit("trace", **call, result=shown.result)
             return shown.value
         except Exception as error:
@@ -220,7 +248,15 @@ class Batch:
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_call(self, item):
         with self.phase(item, "call"):
-            return (yield)
+            if self.node != TEMPLATE:
+                return (yield)
+            self.template_diagnostics = []
+            try:
+                return (yield)
+            finally:
+                expected = self.template_diagnostics
+                self.template_diagnostics = None
+                self.check_template_call_logs(item, expected)
 
     @pytest.hookimpl(wrapper=True, tryfirst=True)
     def pytest_runtest_makereport(self, item, call):

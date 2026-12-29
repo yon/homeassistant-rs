@@ -50,7 +50,7 @@ FIXTURE_BINDING = '''\
 '''
 
 
-def execute(tmp_path, source, result=None, *, trusted_fixture=False):
+def execute(tmp_path, source, result=None, *, trusted_fixture=False, binding_source=FIXTURE_BINDING):
     root = tmp_path / "suite"
     target = root / TARGET
     target.parent.mkdir(parents=True)
@@ -61,9 +61,11 @@ def execute(tmp_path, source, result=None, *, trusted_fixture=False):
         # The shipped CLI has no alternate digest flag or environment override.
         scratch = tmp_path / "driver"
         scratch.mkdir()
-        for path in (DRIVER, DRIVER.with_name("unit_conversion.py")):
+        for path in (DRIVER, DRIVER.with_name("unit_conversion.py"),
+                     DRIVER.with_name("template_binding.py")):
             (scratch / path.name).write_bytes(path.read_bytes())
-        (scratch / "template_binding.py").write_text(dedent(FIXTURE_BINDING), encoding="utf-8")
+        if binding_source is not None:
+            (scratch / "template_binding.py").write_text(dedent(binding_source), encoding="utf-8")
         digest = hashlib.sha256(target.read_bytes()).hexdigest()
         setup = (
             f"import sys; sys.path.insert(0, {str(scratch)!r}); import plugin; "
@@ -74,10 +76,14 @@ def execute(tmp_path, source, result=None, *, trusted_fixture=False):
     else:
         args.append(str(DRIVER))
     args += ["--lane", "strict", "--root", str(root), "--run-id", RUN, "--", TARGET]
-    reply = {"v": 1, "kind": "reply", "run_id": RUN, "case_id": f"{RUN}:1", "seq": 1,
-             "result": result}
-    child = subprocess.run(args, cwd=root, input=json.dumps(reply) + "\n" if result is not None else "",
-                           text=True, capture_output=True, timeout=12, check=False)
+    results = () if result is None else result if isinstance(result, tuple) else (result,)
+    replies = "".join(
+        json.dumps({"v": 1, "kind": "reply", "run_id": RUN, "case_id": f"{RUN}:1", "seq": seq,
+                    "result": payload}) + "\n"
+        for seq, payload in enumerate(results, 1)
+    )
+    child = subprocess.run(args, cwd=root, input=replies, text=True, capture_output=True,
+                           timeout=12, check=False)
     assert child.stdout, child.stderr
     return child.returncode, [json.loads(line) for line in child.stdout.splitlines()]
 
@@ -124,3 +130,113 @@ def test_caught_template_binding_errors_invalidate_the_run(tmp_path, mode, peer_
     assert not any(row["kind"] == "trace" for row in rows)
     assert [row["outcome"] for row in rows if row.get("phase") == "call"
             and row["kind"] == "phase"] == ["passed"]
+
+
+LOGGER = "homeassistant.components.template"
+DIAGNOSTICS = ("first invalid value", "second invalid value")
+REPLIES = tuple({"ok": {"result": {"kind": "null"}, "diagnostic": message}}
+                for message in DIAGNOSTICS)
+
+
+def assert_template_call_evidence(rows):
+    assert [row["outcome"] for row in rows if row["kind"] == "phase"] == ["passed"] * 3
+    assert [(row["seq"], row["result"]) for row in rows if row["kind"] == "trace"] == [
+        (1, REPLIES[0]), (2, REPLIES[1]),
+    ]
+    assert rows[-1]["kind"] == "end"
+
+
+@pytest.mark.parametrize("extra", [
+    None, "argument-prep", "late-observation", "non-propagating", "between", "after",
+])
+def test_template_evidence_covers_the_whole_pytest_call(tmp_path, extra):
+    # Use the real presenter and its scoped handler. Only the relay replies are scripted.
+    fixture = ", caplog" if extra == "non-propagating" else ""
+    status, rows = execute(tmp_path, f"""\
+        import logging
+
+        import pytest
+        import template_binding as binding
+        from homeassistant.components.template.validators import entity_config_identifier
+        from homeassistant.const import Platform
+
+        extra = {extra!r}
+        logger = logging.getLogger("fixture.template.noise")
+        if extra == "non-propagating":
+            # Pytest 9.2 attaches its capture before the call to this logger too.
+            logger.propagate = False
+
+        @pytest.fixture(autouse=True)
+        def outside_call():
+            logger.warning("setup, outside the call phase")
+            yield
+            logger.warning("teardown, outside the call phase")
+
+        def warn_before(function):
+            def injected(*args, **kwargs):
+                logger.warning("unexpected call record")
+                return function(*args, **kwargs)
+            return injected
+
+        async def test_case(monkeypatch{fixture}):
+            if extra == "argument-prep":
+                monkeypatch.setattr(binding, "_identifier", warn_before(binding._identifier))
+            elif extra == "late-observation":
+                monkeypatch.setattr(binding, "_observe_value", warn_before(binding._observe_value))
+            elif extra == "non-propagating":
+                monkeypatch.setattr(binding._LOG, "error", warn_before(binding._LOG.error))
+            assert entity_config_identifier(Platform.SENSOR, {{}}) is None
+            if extra == "between":
+                logger.warning("unexpected call record")
+            assert entity_config_identifier(Platform.SENSOR, {{}}) is None
+            if extra == "after":
+                logger.warning("unexpected call record")
+            if extra == "non-propagating":
+                assert [(r.name, r.levelno, r.getMessage()) for r in caplog.records] == [
+                    (logger.name, logging.WARNING, "unexpected call record"),
+                    ({LOGGER!r}, logging.ERROR, {DIAGNOSTICS[0]!r}),
+                    (logger.name, logging.WARNING, "unexpected call record"),
+                    ({LOGGER!r}, logging.ERROR, {DIAGNOSTICS[1]!r}),
+                ]
+        """, REPLIES, trusted_fixture=True, binding_source=None)
+    assert_template_call_evidence(rows)
+    if extra is None:
+        assert status == 0 and not rows[-1]["errors"], rows
+    else:
+        assert status != 0 and rows[-1]["errors"], rows
+
+
+@pytest.mark.parametrize("difference", ["source", "severity", "message", "order", "missing"])
+def test_template_evidence_requires_exact_ordered_diagnostic_records(tmp_path, difference):
+    # Script what was logged independently of the two unchanged diagnostic receipts.
+    # This isolates the phase check, which must also reject same-count mismatches.
+    status, rows = execute(tmp_path, f"""\
+        import logging
+
+        import template_binding as binding
+        from homeassistant.components.template.validators import entity_config_identifier
+        from homeassistant.const import Platform
+
+        def test_case(monkeypatch):
+            monkeypatch.setattr(binding, "_present", lambda reply: binding.Presented(None, reply))
+            difference = {difference!r}
+            records = [({LOGGER!r}, logging.ERROR, message) for message in {DIAGNOSTICS!r}]
+            name, level, message = records[0]
+            if difference == "order":
+                records.reverse()
+            elif difference == "missing":
+                records.pop()
+            elif difference == "source":
+                records[0] = ("fixture.template.noise", level, message)
+            elif difference == "severity":
+                records[0] = (name, logging.WARNING, message)
+            elif difference == "message":
+                records[0] = (name, level, "substituted diagnostic")
+            for index in range(2):
+                if index < len(records):
+                    name, level, message = records[index]
+                    logging.getLogger(name).log(level, "%s", message)
+                assert entity_config_identifier(Platform.SENSOR, {{}}) is None
+        """, REPLIES, trusted_fixture=True, binding_source=None)
+    assert_template_call_evidence(rows)
+    assert status != 0 and rows[-1]["errors"], rows
