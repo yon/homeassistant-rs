@@ -4,11 +4,28 @@ import { join } from 'node:path';
 
 // The upload action accepts any matching file. We require the complete pair.
 export function requireReports(dir: string) {
-  for (const name of ['strict-result.json', 'reference-result.json']) {
+  function read(name: string) {
     const path = join(dir, name);
     assert(lstatSync(path).isFile(), `Missing report: ${name}`);
-    assert(JSON.parse(readFileSync(path, 'utf8')), `Invalid report: ${name}`);
+    const report = JSON.parse(readFileSync(path, 'utf8'));
+    assert(report, `Invalid report: ${name}`);
+    return report;
   }
+  const strict = read('strict-result.json');
+  read('reference-result.json');
+  const runs = new Set<string>();
+  for (const name of ['dependency', 'noBinding', 'missing', 'broken', 'repaired', 'caught', 'good']) {
+    const attempt = strict[name];
+    const run = attempt?.run;
+    assert(typeof run === 'string' && run.trim(), `Missing run: ${name}`);
+    assert(!runs.has(run), `Duplicate run: ${name}`);
+    runs.add(run);
+    // The two preflight probes stop before pytest. A missing endpoint returns no receipt.
+    if (name === 'dependency' || name === 'noBinding') continue;
+    assert.deepEqual(attempt.imports, name === 'caught' ? ['homeassistant'] : [], `Unexpected imports: ${name}`);
+    if (name !== 'missing') assert.equal(attempt.receipt?.run, run, `Foreign receipt: ${name}`);
+  }
+  assert.deepEqual(strict.receipt, strict.good.receipt, 'Foreign receipt: summary');
 }
 
 if (import.meta.main) requireReports('.');

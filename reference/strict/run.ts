@@ -14,7 +14,8 @@ const isolated = ['run', '--pull=never', '--rm', '--network=none', '--read-only'
 
 function rejectDependency(image: string) {
   // Exercise the real preflight with an unexpected transitive distribution.
-  const probe = spawnSync('docker', [...isolated, '--entrypoint', '/env/bin/python', image, '-IB', '-c', `
+  const run = crypto.randomUUID();
+  const probe = spawnSync('docker', [...isolated, '--name', `pytest-${run}`, '--entrypoint', '/env/bin/python', image, '-IB', '-c', `
 import pathlib, runpy, sys
 pathlib.Path('/tmp/homeassistant-1.dist-info').mkdir()
 pathlib.Path('/tmp/homeassistant-1.dist-info/METADATA').write_text('Name: homeassistant\\nVersion: 1\\n')
@@ -22,6 +23,7 @@ sys.path.insert(0, '/tmp')
 runpy.run_path('binding.py', run_name='__main__')`], {encoding:'utf8', timeout:30000});
   assert.equal(probe.status, 1);
   assert.match(probe.stderr, /unexpected Python dependency/);
+  return {run, status:probe.status, reason:probe.stderr.trim()};
 }
 
 // Fault injection only. Keep the binding and exported HA test byte-for-byte intact.
@@ -36,8 +38,9 @@ def attempt(*args, **kwargs):
 pytest.main = attempt
 runpy.run_path('binding.py', run_name='__main__')`;
 
-async function exercise(image: string, artifact: string | null, context: string, run: string, revision: string, fault?: 'repair' | 'import') {
-  const client = `pytest-${crypto.randomUUID()}`;
+async function exercise(image: string, artifact: string | null, context: string, revision: string, fault?: 'repair' | 'import') {
+  const run = crypto.randomUUID();
+  const client = `pytest-${run}`;
   const instance = `rust-${crypto.randomUUID()}`;
   const entry = fault === 'import' ? ['--entrypoint', '/env/bin/python', image, '-IB', '-c', caughtImport] : [image];
   const child = spawn('docker', [...isolated, '--name', client, '-i', ...entry, context, "--rust-stdio"],
@@ -73,7 +76,8 @@ async function exercise(image: string, artifact: string | null, context: string,
     assert(request && result, 'Missing test evidence');
     assert.equal(result.python, pin.python);
     assert.deepEqual(result.ids,[pin.test]);
-    return {...result, instance, request:digest(request), status, raw, receipt};
+    if (fault !== 'import') assert.deepEqual(result.imports, [], 'Unexpected Python Core import');
+    return {...result, run, instance, request:digest(request), status, raw, receipt};
   } finally {
     if (child.exitCode === null) spawnSync('docker', ['rm','-f',client,instance], {timeout:10000});
   }
@@ -84,14 +88,15 @@ async function run(dir: string, repo: string) {
   for (const [key, value] of Object.entries({...pin, track:'stable', outcome:'passed'})) assert.equal(stock[key], value);
   const revision = execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
   const binding = pythonImage(join(dir,'python'));
-  rejectDependency(binding.image);
-  const noBinding = spawnSync('docker', [...isolated, binding.image, stock.observation.context.id], {encoding:'utf8', timeout:30000});
-  assert.equal(noBinding.status, 1);
-  assert.equal(noBinding.stdout, '');
-  assert.match(noBinding.stderr, /missing Rust binding before collection/);
+  const dependency = rejectDependency(binding.image);
   const context = stock.observation.context.id;
   const run = crypto.randomUUID();
-  const missing = await exercise(binding.image, null, context, run, revision);
+  const probe = spawnSync('docker', [...isolated, '--name', `pytest-${run}`, binding.image, context], {encoding:'utf8', timeout:30000});
+  assert.equal(probe.status, 1);
+  assert.equal(probe.stdout, '');
+  assert.match(probe.stderr, /missing Rust binding before collection/);
+  const noBinding = {run, status:probe.status, reason:probe.stderr.trim()};
+  const missing = await exercise(binding.image, null, context, revision);
   assert.equal(missing.status, 1);
   assert.equal(missing.failure[0], 'ConnectionError');
   console.log('Rejected unexpected distribution and missing Rust endpoint.');
@@ -99,7 +104,7 @@ async function run(dir: string, repo: string) {
   const artifact = rustImage(join(dir,'good'),repo,revision,false);
   const mutant = rustImage(join(dir,'broken'),repo,revision,true);
   assert.notEqual(mutant, artifact);
-  const broken = await exercise(binding.image,mutant,context,run,revision);
+  const broken = await exercise(binding.image,mutant,context,revision);
   assert.equal(broken.status,1);
   assert.deepEqual(broken.failure, ['AssertionError','test_state_as_dict',29]);
   assert.deepEqual(broken.phases, ['setup','call','teardown'].map(p => [pin.test,p,p === 'call' ? 'failed':'passed',false]));
@@ -109,30 +114,32 @@ async function run(dir: string, repo: string) {
   assert.deepEqual(broken.presented,incomplete);
   console.log('Omitting last_reported in Rust failed the unchanged dictionary equality assertion.');
 
-  const repaired = await exercise(binding.image,mutant,context,run,revision,'repair');
+  const repaired = await exercise(binding.image,mutant,context,revision,'repair');
   assert.equal(repaired.status,0);
   checkCases([pin.test],repaired.phases);
   assert.deepEqual(repaired.presented,stock.observation);
   assert.throws(() => checkEvidence(repaired.receipt,stock.observation,repaired), /Rust output disagrees/);
   console.log('Rejected an adapter repair even though pytest passed.');
 
-  const caught = await exercise(binding.image,artifact,context,run,revision,'import');
+  const caught = await exercise(binding.image,artifact,context,revision,'import');
   checkCases([pin.test], caught.phases);
   assert.deepEqual(caught.raw, stock.observation);
   assert.deepEqual(caught.presented, stock.observation);
   assert.equal(caught.status, 1, 'A caught Python Core import must fail the run');
   assert.deepEqual(caught.imports, ['homeassistant']);
+  console.log('Rejected a caught Python Core import even though pytest passed.');
 
-  const good = await exercise(binding.image,artifact,context,run,revision);
+  const good = await exercise(binding.image,artifact,context,revision);
   assert.equal(good.status,0);
   assert.equal(good.failure,null);
   checkCases([pin.test], good.phases);
   assert.equal(good.request,broken.request);
-  const common = {lane:'strict', operation:'State.as_dict', revision, run, artifact};
+  const common = {lane:'strict', operation:'State.as_dict', revision, run:good.run, artifact};
   const receipt = {...common, request:good.request, instance:good.instance};
   checkEvidence(receipt,stock.observation,good);
   assert.throws(() => checkEvidence(receipt,stock.observation,{...good,receipt:broken.receipt}), /Foreign receipt/);
-  writeFileSync('strict-result.json', JSON.stringify({pin,binding,receipt,good,mutant,broken,missing,repaired},null,2)+'\n');
+  const report = {pin,binding,receipt,dependency,noBinding,missing,mutant,broken,repaired,caught,good};
+  writeFileSync('strict-result.json', JSON.stringify(report,null,2)+'\n');
   requireReports('.');
   console.log(`${pin.test}: passed with isolated Rust State dictionary output.`);
 }

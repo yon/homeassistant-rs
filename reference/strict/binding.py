@@ -10,6 +10,19 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 
+class CoreImportGuard:
+    """Remember attempts even when a helper catches the import error."""
+
+    def __init__(self):
+        self.attempts = []
+
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.partition('.')[0] == 'homeassistant':
+            self.attempts.append(fullname)
+            raise ModuleNotFoundError("Python Core is unavailable", name=fullname)
+        return None
+
+
 class State:
     def __init__(self, entity_id, state, attributes, *, last_changed, last_updated, last_reported):
         self.context = SimpleNamespace(id=sys.argv[1], user_id=None)
@@ -73,9 +86,12 @@ if __name__ == '__main__':
         sys.exit('unexpected Python dependency')
     if sys.argv[2:] != ["--rust-stdio"]:
         sys.exit('missing Rust binding before collection')
+    guard = CoreImportGuard()
+    sys.meta_path.insert(0, guard)
     recorder = Recorder()
     status = pytest.main(['-s', '-p', 'no:terminal', '-p', 'no:cacheprovider',
                           '--assert=plain', 'tests/test_core.py::test_state_as_dict'], plugins=[recorder])
     print(json.dumps({'ids': recorder.ids, 'phases': recorder.phases, 'presented': recorder.presented,
-                      'failure': recorder.failure, 'python': sys.version.split()[0]}))
-    sys.exit(status)
+                      'failure': recorder.failure, 'python': sys.version.split()[0],
+                      'imports': guard.attempts}))
+    sys.exit(1 if guard.attempts else status)
