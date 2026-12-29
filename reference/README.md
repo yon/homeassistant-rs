@@ -60,8 +60,12 @@ only after the unchanged assertion and every negative control behave as expected
   The trusted checkout supplies the Rust adapter. Changing its bytes blocks
   verification. A separate policy on the base branch compares Git objects
   without running proposed code. Require that policy and both reports before
-  crediting an implementation. The first checker PR bootstraps this policy
-  through independent review.
+  crediting an implementation. When PR CI is requested, GitHub runs the
+  [independent policy](https://github.com/yon/homeassistant-rs/actions/workflows/strict-policy.yml)
+  on the default branch. It is separate from the checks listed on the PR.
+  Verify a successful, non-skipped job with the exact PR head and current
+  main commit in its run title. No matching job means no credit. A change to
+  this workflow itself takes effect only after independent review and merge.
 
 When changing the pin, review the test export, fixtures, equality line and
 mutation together. `strict/core.lock` covers only `crates/ha-core` in a copy
