@@ -29,6 +29,7 @@ For bridge and Python tests, install the development dependencies in the disposa
 
 | Command | What it checks today |
 | --- | --- |
+| `make lint` | Rust formatting and Clippy, ordering, Markdown, Python, shell, Actions and TypeScript. Requires Bun 1.5.0 and Python 3.13. |
 | `make check` | Workspace compilation |
 | `make test-rust-workspace` | Workspace tests without the Python bridge or extension. Needs the pinned integration metadata. |
 | `make check-all` | Build, workspace and mixed bridge tests, and lint |
