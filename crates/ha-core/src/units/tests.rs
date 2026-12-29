@@ -1,5 +1,6 @@
 use super::{
-    Conversion, ConversionError, Reading, TemperatureDeltaUnit, TemperatureUnit, UnitFamily,
+    Conversion, ConversionError, ConvertedReading, Reading, SpeedUnit, TemperatureDeltaUnit,
+    TemperatureUnit, UnitFamily,
 };
 
 fn close(actual: f64, expected: f64) {
@@ -290,5 +291,82 @@ fn negative_beaufort_force_is_a_typed_error() {
     assert_eq!(
         conversion.apply(reading(-1.0)),
         Err(ConversionError::InvalidBeaufort)
+    );
+}
+
+fn float_result(
+    result: Result<Option<f64>, ConversionError>,
+) -> Result<Option<ConvertedReading>, ConversionError> {
+    result.map(|value| value.map(ConvertedReading::Float))
+}
+
+#[test]
+fn beaufort_power_overflow_is_a_typed_error_for_present_readings() {
+    let prepared = Conversion::for_units(SpeedUnit::Beaufort, SpeedUnit::MetersPerSecond);
+    let input = reading(1e206);
+    let json = serde_json::json!(1e206);
+    let labels = (Some("Beaufort"), Some("m/s"));
+    let actual = [
+        float_result(prepared.apply(input).map(Some)),
+        float_result(prepared.apply_optional(Some(input))),
+        UnitFamily::Speed
+            .convert_reading(labels.0, labels.1, &json)
+            .map(Some),
+        UnitFamily::Speed.convert_optional_reading(labels.0, labels.1, &json),
+    ];
+    assert_eq!(
+        actual,
+        std::array::from_fn(|_| Err(ConversionError::BeaufortPowerOverflow))
+    );
+}
+
+#[test]
+fn beaufort_final_multiplication_can_still_return_positive_infinity() {
+    let prepared = Conversion::for_units(SpeedUnit::Beaufort, SpeedUnit::InchesPerDay);
+    let input = reading(1e205);
+    let json = serde_json::json!(1e205);
+    let labels = (Some("Beaufort"), Some("in/d"));
+    let actual = [
+        float_result(prepared.apply(input).map(Some)),
+        float_result(prepared.apply_optional(Some(input))),
+        UnitFamily::Speed
+            .convert_reading(labels.0, labels.1, &json)
+            .map(Some),
+        UnitFamily::Speed.convert_optional_reading(labels.0, labels.1, &json),
+    ];
+    assert_eq!(
+        actual,
+        std::array::from_fn(|_| Ok(Some(ConvertedReading::Float(f64::INFINITY))))
+    );
+}
+
+fn speed_to_beaufort_paths(value: f64) -> [Result<Option<ConvertedReading>, ConversionError>; 4] {
+    let prepared = Conversion::for_units(SpeedUnit::MetersPerSecond, SpeedUnit::Beaufort);
+    let input = reading(value);
+    let json = serde_json::json!(value);
+    let labels = (Some("m/s"), Some("Beaufort"));
+    [
+        float_result(prepared.apply(input).map(Some)),
+        float_result(prepared.apply_optional(Some(input))),
+        UnitFamily::Speed
+            .convert_reading(labels.0, labels.1, &json)
+            .map(Some),
+        UnitFamily::Speed.convert_optional_reading(labels.0, labels.1, &json),
+    ]
+}
+
+#[test]
+fn speed_to_beaufort_reports_overflow_of_a_finite_square() {
+    assert_eq!(
+        speed_to_beaufort_paths(1e155),
+        std::array::from_fn(|_| Err(ConversionError::BeaufortPowerOverflow))
+    );
+}
+
+#[test]
+fn speed_to_beaufort_reports_rounding_an_already_infinite_intermediate() {
+    assert_eq!(
+        speed_to_beaufort_paths(f64::MAX),
+        std::array::from_fn(|_| Err(ConversionError::BeaufortRoundingOverflow))
     );
 }

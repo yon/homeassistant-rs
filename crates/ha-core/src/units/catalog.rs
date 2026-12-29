@@ -6,10 +6,20 @@
 use std::{fmt, str::FromStr};
 
 use super::{
-    linear, linear_ratio, resolve_pair, sealed, unknown_unit, Conversion, ConversionError,
-    EfficiencyScale, EnumGroup, EnumMember, Formula, Orientation, SpeedScale, TemperatureScale,
-    Unit, UnknownFamily,
+    linear, linear_ratio, sealed, unknown_unit, Conversion, ConversionError, EfficiencyScale,
+    EnumGroup, EnumMember, Formula, Orientation, SpeedScale, TemperatureScale, Unit, UnknownFamily,
 };
+
+fn resolve_pair<U>(
+    family: UnitFamily,
+    from: Option<&str>,
+    to: Option<&str>,
+    parse: impl Fn(Option<&str>) -> Option<U>,
+) -> Result<(U, U), ConversionError> {
+    let source = parse(from).ok_or_else(|| unknown_unit(family, from))?;
+    let target = parse(to).ok_or_else(|| unknown_unit(family, to))?;
+    Ok((source, target))
+}
 
 macro_rules! named_groups {
     ($($group:ident { $($member:ident = $label:literal),+ $(,)? }),+ $(,)?) => {
@@ -50,9 +60,7 @@ macro_rules! units {
                     $(Self::$variant => $value),+
                 }
             }
-        }
 
-        impl sealed::Sealed for $unit {
             fn parse(label: Option<&str>) -> Option<Self> {
                 match label {
                     $($($label)+ => Some(Self::$variant),)+
@@ -63,13 +71,11 @@ macro_rules! units {
             fn ratio(self) -> f64 {
                 $ratio(self.scale())
             }
+        }
 
-            fn prepare(self, to: Self) -> Conversion {
-                if self == to {
-                    Conversion(Formula::Identity)
-                } else {
-                    $prepare(self.scale(), to.scale())
-                }
+        impl sealed::Sealed for $unit {
+            fn prepare_distinct(self, to: Self, _access: sealed::Access) -> Conversion {
+                $prepare(self.scale(), to.scale())
             }
         }
 
@@ -128,7 +134,7 @@ macro_rules! converter_families {
                     return Ok(Conversion(Formula::Identity));
                 }
                 let plan = match self {
-                    $(Self::$family => resolve_pair::<$unit>(self, from, to)
+                    $(Self::$family => resolve_pair(self, from, to, $unit::parse)
                         .map(|(from, to)| Conversion::for_units(from, to))),+
                 };
                 // The reference speed factory reports the target if either label is invalid.
@@ -142,8 +148,8 @@ macro_rules! converter_families {
             /// Look up the source scale divided by the target scale after validating both labels.
             pub fn unit_ratio(self, from: Option<&str>, to: Option<&str>) -> Result<f64, ConversionError> {
                 match self {
-                    $(Self::$family => resolve_pair::<$unit>(self, from, to)
-                        .map(|(from, to)| sealed::Sealed::ratio(from) / sealed::Sealed::ratio(to))),+
+                    $(Self::$family => resolve_pair(self, from, to, $unit::parse)
+                        .map(|(from, to)| from.ratio() / to.ratio())),+
                 }
             }
 

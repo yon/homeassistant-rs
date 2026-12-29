@@ -5,7 +5,7 @@ use thiserror::Error;
 mod catalog;
 mod reading;
 pub use catalog::*;
-pub use reading::Reading;
+pub use reading::{ConvertedReading, Reading};
 
 /// One named member of a Home Assistant unit enum.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -38,6 +38,10 @@ pub enum ConversionError {
     ReciprocalZero,
     #[error("Beaufort conversion is undefined for this value")]
     InvalidBeaufort,
+    #[error("Beaufort exponentiation overflowed")]
+    BeaufortPowerOverflow,
+    #[error("cannot round an infinite value to a Beaufort force")]
+    BeaufortRoundingOverflow,
     #[error("unit conversion requires a numeric reading")]
     NonNumericReading,
     #[error("unit conversion requires a finite reading")]
@@ -47,14 +51,34 @@ pub enum ConversionError {
 mod sealed {
     use super::Conversion;
 
+    // A public Unit bound must not grant access to unchecked preparation.
+    pub struct Access(());
+    pub(super) const ACCESS: Access = Access(());
+
     pub trait Sealed: Sized {
-        fn parse(label: Option<&str>) -> Option<Self>;
-        fn ratio(self) -> f64;
-        fn prepare(self, to: Self) -> Conversion;
+        fn prepare_distinct(self, to: Self, access: Access) -> Conversion;
     }
 }
 
 /// A unit whose measurement family is known to the compiler.
+///
+/// Use [`UnitFamily::unit_ratio`] for ratios and [`Conversion::for_units`]
+/// to prepare a conversion.
+///
+/// ```compile_fail,E0599
+/// use ha_core::units::Unit;
+/// fn raw_ratio<U: Unit>(unit: U) -> f64 { unit.ratio() }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ha_core::units::Unit;
+/// fn raw_parse<U: Unit>(label: Option<&str>) -> Option<U> { U::parse(label) }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use ha_core::units::{Conversion, Unit};
+/// fn raw_prepare<U: Unit>(from: U, to: U) -> Conversion { from.prepare(to) }
+/// ```
 pub trait Unit: sealed::Sealed + Copy + Eq {}
 
 fn unknown_unit(family: UnitFamily, unit: Option<&str>) -> ConversionError {
@@ -62,16 +86,6 @@ fn unknown_unit(family: UnitFamily, unit: Option<&str>) -> ConversionError {
         family,
         unit: unit.map(str::to_owned),
     }
-}
-
-fn resolve_pair<U: Unit>(
-    family: UnitFamily,
-    from: Option<&str>,
-    to: Option<&str>,
-) -> Result<(U, U), ConversionError> {
-    let source = U::parse(from).ok_or_else(|| unknown_unit(family, from))?;
-    let target = U::parse(to).ok_or_else(|| unknown_unit(family, to))?;
-    Ok((source, target))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -96,48 +110,42 @@ impl Conversion {
     /// Conversion::for_units(TemperatureUnit::Celsius, TemperatureDeltaUnit::Fahrenheit);
     /// ```
     pub fn for_units<U: Unit>(from: U, to: U) -> Self {
-        from.prepare(to)
+        if from == to {
+            Self(Formula::Identity)
+        } else {
+            from.prepare_distinct(to, sealed::ACCESS)
+        }
     }
 
-    /// Convert a checked reading.
-    ///
-    /// The output follows the stock floating-point formula. A finite input
-    /// can produce infinity through overflow. Check the output before using
-    /// it as a new reading.
-    ///
-    /// Raw numeric inputs cannot bypass checking, even for identity.
-    ///
-    /// ```compile_fail,E0308
-    /// use ha_core::units::{Conversion, TemperatureUnit};
-    /// let identity = Conversion::for_units(TemperatureUnit::Celsius, TemperatureUnit::Celsius);
-    /// identity.apply(f64::NAN);
-    /// ```
-    pub fn apply(self, reading: Reading) -> Result<f64, ConversionError> {
-        let value = reading.value();
+    /// Convert a checked reading and retain its numeric kind for identity.
+    pub fn apply_exact(self, reading: Reading) -> Result<ConvertedReading, ConversionError> {
+        let value = || reading.value();
         let converted = match self.0 {
             Formula::FromBeaufort { to } => {
+                let value = value();
                 if value < 0.0 {
                     return Err(ConversionError::InvalidBeaufort);
                 }
-                (BEAUFORT_COEFFICIENT * value.powf(1.5)) * to
+                let power = beaufort_power(value, |base| base.powf(1.5))?;
+                (BEAUFORT_COEFFICIENT * power) * to
             }
-            Formula::Identity => value,
-            Formula::Linear { from, to } => (value / from) * to,
+            Formula::Identity => return Ok(reading.exact()),
+            Formula::Linear { from, to } => (value() / from) * to,
             Formula::Reciprocal { from, to } => {
-                let denominator = value / from;
+                let denominator = value() / from;
                 if denominator == 0.0 {
                     return Err(ConversionError::ReciprocalZero);
                 }
                 to / denominator
             }
-            Formula::Temperature(from, to) => from.convert_to(to, value),
+            Formula::Temperature(from, to) => from.convert_to(to, value()),
             Formula::ToBeaufort { from } => {
-                let metres_per_second = value / from;
-                let force = (metres_per_second / BEAUFORT_COEFFICIENT)
-                    .powi(2)
-                    .powf(1.0 / 3.0);
-                if !force.is_finite() {
-                    return Err(ConversionError::InvalidBeaufort);
+                let metres_per_second = value() / from;
+                let base = metres_per_second / BEAUFORT_COEFFICIENT;
+                let squared = beaufort_power(base, |base| base.powi(2))?;
+                let force = squared.powf(1.0 / 3.0);
+                if force.is_infinite() {
+                    return Err(ConversionError::BeaufortRoundingOverflow);
                 }
                 // Python rounds ties to even. Rust 1.75 has only round-away-from-zero.
                 let lower = force.floor();
@@ -148,7 +156,26 @@ impl Conversion {
                 }
             }
         };
-        Ok(converted)
+        Ok(ConvertedReading::Float(converted))
+    }
+
+    /// Convert a checked reading, returning a float. Large integers may round.
+    ///
+    /// The output follows the stock floating-point formula. Overflow while
+    /// raising a finite Beaufort intermediate to a power is an error, as is
+    /// rounding infinity to a Beaufort force. A final multiplication in a
+    /// conversion from Beaufort can still produce infinity. Check the output
+    /// before using it as a new reading.
+    ///
+    /// Raw numeric inputs cannot bypass checking, even for identity.
+    ///
+    /// ```compile_fail,E0308
+    /// use ha_core::units::{Conversion, TemperatureUnit};
+    /// let identity = Conversion::for_units(TemperatureUnit::Celsius, TemperatureUnit::Celsius);
+    /// identity.apply(f64::NAN);
+    /// ```
+    pub fn apply(self, reading: Reading) -> Result<f64, ConversionError> {
+        self.apply_exact(reading).map(ConvertedReading::as_f64)
     }
 
     /// Convert an optional reading. Missing and undefined reciprocal zero readings stay absent.
@@ -161,14 +188,31 @@ impl Conversion {
     /// identity.apply_optional(Some(f64::INFINITY));
     /// ```
     pub fn apply_optional(self, reading: Option<Reading>) -> Result<Option<f64>, ConversionError> {
-        match reading {
-            Some(reading)
-                if reading.value() == 0.0 && matches!(self.0, Formula::Reciprocal { .. }) =>
-            {
-                Ok(None)
-            }
-            reading => reading.map(|reading| self.apply(reading)).transpose(),
+        self.apply_optional_exact(reading)
+            .map(|result| result.map(ConvertedReading::as_f64))
+    }
+
+    fn apply_optional_exact(
+        self,
+        reading: Option<Reading>,
+    ) -> Result<Option<ConvertedReading>, ConversionError> {
+        let Some(reading) = reading else {
+            return Ok(None);
+        };
+        if matches!(self.0, Formula::Reciprocal { .. }) && reading.is_zero() {
+            Ok(None)
+        } else {
+            self.apply_exact(reading).map(Some)
         }
+    }
+}
+
+fn beaufort_power(base: f64, power: impl FnOnce(f64) -> f64) -> Result<f64, ConversionError> {
+    let result = power(base);
+    if base.is_finite() && result.is_infinite() {
+        Err(ConversionError::BeaufortPowerOverflow)
+    } else {
+        Ok(result)
     }
 }
 
