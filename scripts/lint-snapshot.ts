@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 
 // checkout-index runs smudge filters, even from unstaged .gitattributes. Ask
 // for raw blobs by object ID instead. Never pass filenames through a line protocol.
@@ -11,11 +11,11 @@ function git(args: string[], stdin?: string): Buffer {
   return result.stdout;
 }
 
-const root = process.argv[2];
-const index = new TextDecoder("utf-8", { fatal: true }).decode(git(["ls-files", "--stage", "-z"]));
-const files = index.split("\0").filter(Boolean).flatMap(entry => {
-  const match = /^(\d+) ([0-9a-f]+) 0\t(.+)$/s.exec(entry);
-  if (!match) throw new Error("Cannot lint an unresolved index");
+// A tree excludes draft placeholders created by git add --intent-to-add.
+const tree = git(["ls-tree", "-rz", process.argv[2]]);
+const files = new TextDecoder("utf-8", { fatal: true }).decode(tree).split("\0").filter(Boolean).flatMap(entry => {
+  const match = /^(\d+) (?:blob|commit) ([0-9a-f]+)\t(.+)$/s.exec(entry);
+  if (!match) throw new Error("Unexpected Git tree entry");
   const [, mode, oid, path] = match;
   // As in project lint, read regular files only. Do not follow symlinks or gitlinks.
   if (mode === "120000" || mode === "160000") return [];
@@ -35,8 +35,7 @@ for (const { oid, path, mode } of files) {
   if (end < 0 || id !== oid || kind !== "blob" || blobs[offset] !== 10) {
     throw new Error(`Invalid or missing staged blob for ${path}`);
   }
-  const dest = join(root, path);
-  mkdirSync(dirname(dest), { recursive: true });
-  writeFileSync(dest, blobs.subarray(start, offset), { flag: "wx", mode: mode === "100755" ? 0o755 : 0o644 });
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, blobs.subarray(start, offset), { flag: "wx", mode: mode === "100755" ? 0o755 : 0o644 });
   offset++;
 }

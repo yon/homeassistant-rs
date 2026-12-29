@@ -146,3 +146,19 @@ test("unstaged checkout filters cannot run or repair a staged error", () => fixt
   expect(result.log).toContain("F821");
   expect(git("show", ":example.py")).toBe("x = missing\n");
 }), 30000);
+
+test("unstaged Bun configuration cannot execute during a valid commit", () => fixture(({ write, commit }) => {
+  write("bunfig.toml", 'preload = ["./unstaged.ts"]\n');
+  write("unstaged.ts", 'throw new Error("unstaged preload ran");\n');
+  const result = commit();
+  expect(result.status, result.log).toBe(0);
+}), 30000);
+
+test("a draft marked intent-to-add is not part of the commit", () => fixture(({ write, git, commit }) => {
+  const draft = ".github/workflows/draft.yml";
+  write(draft, "");
+  git("add", "--intent-to-add", draft);
+  const result = commit();
+  expect(result.status, result.log).toBe(0);
+  expect(git("ls-tree", "HEAD", draft)).toBe("");
+}), 30000);

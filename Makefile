@@ -82,7 +82,7 @@ lint-makefile: ## Check Makefile targets are alphabetized within sections
 .PHONY: lint-project
 lint-project: ## Check first-party Markdown, Python, workflows, shell, TypeScript and ordering
 	@cmp -s scripts/lint-requirements.txt $(VENV)/lint-requirements.txt || { echo "Lint tools missing or outdated. Run make setup."; exit 1; }
-	@bun scripts/lint-project.ts "$(VENV_BIN)"
+	@bun --no-install scripts/lint-project.ts "$(VENV_BIN)"
 
 .PHONY: lint-static
 lint-static: lint-makefile lint-project ## Check project files without compiling Rust

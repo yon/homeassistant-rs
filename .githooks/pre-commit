@@ -11,8 +11,7 @@ if [[ ! -f .venv/.stamp ]] || ! command -v bun >/dev/null; then
     exit 1
 fi
 export GIT_NO_LAZY_FETCH=1 GIT_NO_REPLACE_OBJECTS=1
-git cat-file blob :scripts/lint-snapshot.ts | bun - "$snapshot"
-ln -s "$PWD/.venv" "$snapshot/.venv"
+tree=$(git write-tree)
 export CARGO_TARGET_DIR="$PWD/target" CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
 
 # Treat renames as deletion plus addition, including moves out of Rust.
@@ -27,6 +26,9 @@ fi
 GIT_INDEX_FILE=$(git rev-parse --path-format=absolute --git-path index)
 GIT_DIR=$(git rev-parse --absolute-git-dir)
 export GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE="$snapshot"
+# Start in an empty directory so unstaged Bun preloads cannot run.
+git cat-file blob "$tree:scripts/lint-snapshot.ts" | (cd "$snapshot" && bun --no-install - "$tree")
+ln -s "$PWD/.venv" "$snapshot/.venv"
 # A stable Python path lets Cargo reuse the bridge dependencies across snapshots.
 if ! make -C "$snapshot" PYO3_PYTHON="$PWD/.venv/bin/python" "$checks"; then
     echo 'Staged lint failed. For missing tools or cached dependencies, run make setup.' >&2
