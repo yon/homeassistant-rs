@@ -156,8 +156,9 @@ These issues own the first demonstrations. A successful example does not certify
 ## Keeping the map current
 
 When [promoting a new stable reference](../compatibility.md#reference-tracks), update the Python source links and check the
-implementation behind each changed contract. Compare stock HA and the port using
-the same inputs, permissions, device simulator and populated stores. Check actual
+implementation behind each changed contract. Start with unchanged upstream tests.
+For gaps in the [inventory](../../reference/inventory.md), compare stock HA and Rust
+using the same inputs, permissions, device simulator and populated stores. Check actual
 commands, observations and recovery. Record separately what ran in Rust, what an
 isolated integration supplied and what remains unverified. A Python test only
 counts as evidence for a Rust operation if disabling that operation breaks the

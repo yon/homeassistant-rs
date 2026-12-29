@@ -19,7 +19,7 @@ A reported success can hide a failed command or a test that ran a different impl
 | Resident | Control the same device locally with the agent offline. | Unmodified dashboard, API and automation agree on observed state. No invented confirmations or duplicate actions in the required scenarios. |
 | Administrator | Add, diagnose, repair, upgrade and restore the home. | Preserve identities, permissions, automations, dashboards and history on a populated copy. Rehearse a failed upgrade and restoration. |
 | Authorized agent | Discover permitted operations, diagnose causes and preview changes through APIs and MCP. | No unauthorized disclosure or dispatch. Stale edits fail. Verify applied changes after restart. |
-| Contributor | Prove exactly which work Rust performed. | Every required case has a verdict for the shipped build. A deliberately broken operation fails the intended assertion. |
+| Contributor | Prove exactly which work Rust performed. | Unchanged tests from the pinned HA release define expected behavior. Every required case has a verdict for the shipped build. A deliberately broken operation fails the intended assertion. |
 
 ## Experience
 
@@ -27,7 +27,7 @@ A reported success can hide a failed command or a test that ran a different impl
 
 ## Scope
 
-The [36 capabilities](../architecture/capabilities.md) describe the port. [Milestones](../roadmap.md) define useful subsets. Each Python integration must run in its own process. One crash must leave unrelated devices responsive. No agent or cloud service is required for local rules. Compare the same authorized workload across stock and Rust, including workers.
+The [36 capabilities](../architecture/capabilities.md) describe the port. [Milestones](../roadmap.md) define useful subsets. Each Python integration must run in its own process. One crash must leave unrelated devices responsive. No agent or cloud service is required for local rules. Measure performance with the same authorized workload across stock and Rust, including workers.
 
 ## Out of scope
 
