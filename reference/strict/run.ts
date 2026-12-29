@@ -1,0 +1,119 @@
+import { strict as assert } from 'node:assert';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import pin from '../manifest.json';
+import { pythonImage, rustImage } from './images';
+import { checkCases, checkEvidence, digest } from './judge';
+
+const isolated = ['run', '--pull=never', '--rm', '--network=none', '--read-only', '--cap-drop=ALL',
+  '--security-opt=no-new-privileges', '--pids-limit=32', '--memory=256m', '--tmpfs=/tmp:rw,noexec,size=8m'];
+
+function rejectDependency(image: string) {
+  // Exercise the real preflight with an unexpected transitive distribution.
+  const probe = spawnSync('docker', [...isolated, '--entrypoint', '/env/bin/python', image, '-IB', '-c', `
+import pathlib, runpy, sys
+pathlib.Path('/tmp/homeassistant-1.dist-info').mkdir()
+pathlib.Path('/tmp/homeassistant-1.dist-info/METADATA').write_text('Name: homeassistant\\nVersion: 1\\n')
+sys.path.insert(0, '/tmp')
+runpy.run_path('binding.py', run_name='__main__')`], {encoding:'utf8', timeout:30000});
+  assert.equal(probe.status, 1);
+  assert.match(probe.stderr, /unexpected Python dependency/);
+}
+
+async function exercise(image: string, artifact: string | null, context: string, run: string, revision: string, repair = false) {
+  const client = `pytest-${crypto.randomUUID()}`;
+  const instance = `rust-${crypto.randomUUID()}`;
+  const child = spawn('docker', [...isolated, '--name', client, '-i', image, context],
+    {stdio:['pipe','pipe','inherit'], timeout:60000});
+  const exit = new Promise<number|null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  try {
+    const lines = createInterface({input: child.stdout, crlfDelay:Infinity});
+    let request: string | undefined;
+    let raw, result, receipt;
+    for await (const line of lines) {
+      const message = JSON.parse(line);
+      if (!request) {
+        assert(Array.isArray(message.request));
+        request = JSON.stringify(message.request);
+        if (artifact) {
+          const output = execFileSync('docker', [...isolated, '--name', instance, '-i', artifact],
+            {input:request, encoding:'utf8', timeout:20000, maxBuffer:65536});
+          raw = JSON.parse(output);
+          receipt = {lane:'strict', operation:'State.as_dict', run, revision, artifact, instance, request:digest(request)};
+          // Negative control only: simulate a helper repairing a broken response.
+          const value = repair ? JSON.stringify({...raw, last_reported:raw.last_updated}) : output;
+          child.stdin.end(value + '\n');
+        } else child.stdin.end();
+      } else {
+        assert(!result, 'Extra response');
+        result = message;
+      }
+    }
+    const status = await exit;
+    assert(request && result, 'Missing test evidence');
+    assert.equal(result.python, pin.python);
+    assert.deepEqual(result.ids,[pin.test]);
+    return {...result, instance, request:digest(request), status, raw, receipt};
+  } finally {
+    if (child.exitCode === null) spawnSync('docker', ['rm','-f',client,instance], {timeout:10000});
+  }
+}
+
+async function run(dir: string, repo: string) {
+  const stock = JSON.parse(readFileSync('reference-result.json','utf8'));
+  for (const [key, value] of Object.entries({...pin, track:'stable', outcome:'passed'})) assert.equal(stock[key], value);
+  const revision = execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+  const binding = pythonImage(join(dir,'python'));
+  rejectDependency(binding.image);
+  const context = stock.observation.context.id;
+  const run = crypto.randomUUID();
+  const missing = await exercise(binding.image, null, context, run, revision);
+  assert.equal(missing.status, 1);
+  assert.equal(missing.failure[0], 'ConnectionError');
+  console.log('Rejected unexpected distribution and missing Rust endpoint.');
+
+  const artifact = rustImage(join(dir,'good'),repo,revision,false);
+  const mutant = rustImage(join(dir,'broken'),repo,revision,true);
+  assert.notEqual(mutant, artifact);
+  const broken = await exercise(binding.image,mutant,context,run,revision);
+  assert.equal(broken.status,1);
+  assert.deepEqual(broken.failure, ['AssertionError','test_state_as_dict',29]);
+  assert.deepEqual(broken.phases, ['setup','call','teardown'].map(p => [pin.test,p,p === 'call' ? 'failed':'passed',false]));
+  const incomplete = structuredClone(stock.observation);
+  delete incomplete.last_reported;
+  assert.deepEqual(broken.raw,incomplete);
+  assert.deepEqual(broken.presented,incomplete);
+  console.log('Omitting last_reported in Rust failed the unchanged dictionary equality assertion.');
+
+  const repaired = await exercise(binding.image,mutant,context,run,revision,true);
+  assert.equal(repaired.status,0);
+  checkCases([pin.test],repaired.phases);
+  assert.deepEqual(repaired.presented,stock.observation);
+  assert.throws(() => checkEvidence(repaired.receipt,stock.observation,repaired), /Rust output disagrees/);
+  console.log('Rejected an adapter repair even though pytest passed.');
+
+  const good = await exercise(binding.image,artifact,context,run,revision);
+  assert.equal(good.status,0);
+  assert.equal(good.failure,null);
+  checkCases([pin.test], good.phases);
+  assert.equal(good.request,broken.request);
+  const common = {lane:'strict', operation:'State.as_dict', revision, run, artifact};
+  const receipt = {...common, request:good.request, instance:good.instance};
+  checkEvidence(receipt,stock.observation,good);
+  assert.throws(() => checkEvidence(receipt,stock.observation,{...good,receipt:broken.receipt}), /Foreign receipt/);
+  writeFileSync('strict-result.json', JSON.stringify({pin,binding,receipt,good,mutant,broken,missing,repaired},null,2)+'\n');
+  console.log(`${pin.test}: passed with isolated Rust State dictionary output.`);
+}
+
+if (import.meta.main) {
+  rmSync('strict-result.json',{force:true});
+  const dir = mkdtempSync(join(tmpdir(),'ha-strict-'));
+  try { await run(dir,resolve(Bun.argv[2] ?? '.')); }
+  finally { rmSync(dir,{recursive:true,force:true}); }
+}

@@ -1,0 +1,56 @@
+name: Isolated Home Assistant assertion
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  strict-state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: candidate
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: reviewed
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+      - name: Keep the implementation and its judge in separate reviews
+        id: select
+        run: |
+          judge=reviewed
+          if [[ $(git -C candidate rev-parse HEAD:reference) != $(git -C reviewed rev-parse HEAD:reference) ]]; then
+            # A checker change must prove itself against unchanged, reviewed code.
+            test "$(git -C candidate rev-parse HEAD:crates/ha-core)" = "$(git -C reviewed rev-parse HEAD:crates/ha-core)"
+            test "$(git -C candidate rev-parse HEAD:Cargo.toml)" = "$(git -C reviewed rev-parse HEAD:Cargo.toml)"
+            judge=candidate
+          fi
+          echo "judge=$judge" >> "$GITHUB_OUTPUT"
+          jq -er '.uv | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) | "uv=\(.)"' "$judge/reference/manifest.json" >> "$GITHUB_OUTPUT"
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
+        with:
+          version: ${{ steps.select.outputs.uv }}
+          enable-cache: false
+      - name: Verify the raw Rust result and intentional failure
+        working-directory: ${{ steps.select.outputs.judge }}
+        run: make reference-strict CANDIDATE=../candidate
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: strict-state
+          path: |
+            ${{ steps.select.outputs.judge }}/strict-result.json
+            ${{ steps.select.outputs.judge }}/reference-result.json
+          if-no-files-found: error

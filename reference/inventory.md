@@ -1,6 +1,6 @@
 # Milestone 1: unchanged Home Assistant tests
 
-Start [#74 (test inventory)](https://github.com/yon/homeassistant-rs/issues/74) with [`tests/test_core.py::test_state_as_dict`](https://github.com/home-assistant/core/blob/cd52891c1d391d0dcb625381e3a9462a06baab25/tests/test_core.py#L1068-L1099). It takes no parameters. It checks the entity ID, state, attributes, context and all three timestamps, including `last_reported`. The outer dictionary, attributes and context must be `ReadOnlyDict` instances. A second call must return the same object.
+Start [#74 (test inventory)](https://github.com/yon/homeassistant-rs/issues/74) with [`tests/test_core.py::test_state_as_dict`](https://github.com/home-assistant/core/blob/cd52891c1d391d0dcb625381e3a9462a06baab25/tests/test_core.py#L1068-L1099). It takes no parameters. It checks the entity ID, state, attributes, context and all three timestamps, including `last_reported`. The outer dictionary, attributes and context must be `ReadOnlyDict` instances. The second call checks equality. The third must return the original object.
 
 **Source inspection only.** The local `tests/test_core.py` digest matches the [2026.12.4 pin](manifest.json). The links below identify definitions, not collected pytest IDs or passing runs. Gaps describe what these assertions leave open.
 

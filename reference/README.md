@@ -31,3 +31,36 @@ advisories before changing the reviewed pin. For a final release only, update
 the [manifest](manifest.json), lock, linked sources and affected cases in one
 review. Verify the release tag and replay the stable check. A failing probe,
 prerelease or development commit cannot replace the stable contract.
+
+## Run the upstream State assertion against Rust
+
+Use `make reference-strict` with Docker running. To check another checkout's
+**committed HEAD**, run `make reference-strict CANDIDATE=/path/to/checkout`
+from a clean, reviewed checker. An uncommitted Rust edit is not a candidate.
+The command first runs the stock check above. It writes `strict-result.json`
+only after the unchanged assertion and every negative control behave as expected.
+
+- Only the [pinned function](inventory.md) crosses into the pytest image. Verify
+  the entire source and exported function digests. The rest of the module, HA
+  plugin, Python Core and legacy bridge are absent. The binding supplies the
+  datetime type, a fixed context ID from the stock probe, a State process client
+  and read-only views. Python owns the cached view's identity. Rust owns all
+  dictionary fields, nulls and time formatting. This proves one operation with
+  naive timestamps, not context generation, the server or device control.
+- Python and Rust run as separate unprivileged containers with no network,
+  writable project files or shared mounts. The checker forwards positional
+  inputs and records the raw Rust reply before adapting it. It checks collection,
+  phases, the value the assertion received and the independent stock observation.
+- A missing endpoint and an unexpected Python distribution must fail. The
+  checker rebuilds a disposable Rust copy without `last_reported`. Only a
+  failure at the original equality assertion qualifies. A simulated repair
+  makes pytest pass and must still fail the raw result check.
+- CI uses the base checkout's checker for Rust changes. A checker change runs
+  against unchanged Core sources and manifests. Keep these in separate PRs.
+  The workflow and repository review rules are part of the trust boundary.
+
+When changing the pin, review the test export, fixtures, equality line and
+mutation together. `strict/core.lock` covers only `crates/ha-core` in a copy
+of the root workspace with membership narrowed to that crate. Regenerate it
+with `cargo generate-lockfile` in that copy when dependencies change. Check
+both image pins against the project runtimes and review the Python allowlist.
