@@ -1,163 +1,40 @@
-# Home Assistant Rust
+# Home Assistant in Rust
 
-A Rust implementation of Home Assistant's core, designed as a drop-in replacement that:
+Run an existing home locally, manage it through APIs and MCP, and keep the official Home Assistant dashboard working. Rust lets us encode rules in types, isolate side effects and measure the cost of running the whole home. For example, the receipt for a light command should never be usable as a report that the light turned on.
 
-- Loads existing HA configurations unchanged
-- Runs existing Python integrations via embedded interpreter
-- Presents identical APIs (REST, WebSocket) to frontends
-- Provides better performance and lower memory usage
+**Experimental.** This is a port in progress. The [workspace](Cargo.toml) and vendored Core still target 2026.1.1. The [capability map](docs/architecture/capabilities.md) compares 36 capabilities with Home Assistant Core 2026.12.4, the [stable reference for the restart](docs/compatibility.md#reference-tracks). Neither version is certified. Existing Rust crates cover state, events, services, configuration, automations and APIs. The integration path still embeds Python. The release design requires a separate supervised process for every Python integration.
 
-## Status
+## Where to start
 
-**Target HA Version**: 2026.1.1
+- [What the port must do](docs/prd/rust-port.md) and [how the new design differs](docs/architecture/rust-port.md)
+- [Delivery roadmap](docs/roadmap.md) and [GitHub milestones](https://github.com/yon/homeassistant-rs/milestones)
+- [What a compatibility result proves](docs/compatibility.md) and [contributor instructions](AGENTS.md)
 
-| Component | Status |
-|-----------|--------|
-| Core (EventBus, StateStore, ServiceRegistry) | ✅ |
-| Configuration (YAML, !include, !secret) | ✅ |
-| Registries (Entity, Device, Area, Floor, Label) | ✅ |
-| Template Engine (Jinja2-compatible) | ✅ |
-| Config Entries (with FSM lifecycle) | ✅ |
-| Automation & Script Engine | ✅ |
-| REST API | ✅ |
-| WebSocket API | ✅ |
-| Frontend Serving | ✅ |
-| Config Flows (via Python bridge) | ✅ |
-| Python Shim Layer (ModuleRegistry) | ✅ |
-| Auto-install Integration Dependencies | ✅ |
-| Authentication | 🔶 (OAuth2 works, tokens in-memory) |
-| Python Integration Entity Setup | 🚧 |
+## Explore the current prototype
 
-## Quick Start
+Use a disposable environment with synthetic users and devices. The prototype has incomplete authentication and may write storage or contact devices. Keep it off public networks and away from a live home.
 
-### Prerequisites
-
-```bash
-# Clone with submodules
+```sh
 git clone --recursive https://github.com/yon/homeassistant-rs.git
 cd homeassistant-rs
-
-# Setup Python environment with all dependencies
-make ha-compat-setup
+make help
+make setup-venv
+make check
+make build
 ```
 
-### Build
+Use [the workspace Rust toolchain](rust-toolchain.toml) and Python 3.13 for the existing bridge. `make run` starts the legacy server with embedded Python. The [Makefile](Makefile) sets Python and frontend paths. The default port is 8123. The running server reads `HA_CONFIG_DIR` and `HA_PORT`.
 
-```bash
-make build          # Debug build
-make build-release  # Release build
-```
+For bridge and Python tests, install the development dependencies in the disposable environment with `.venv/bin/pip install -e vendor/ha-core`. The [compatibility job](.github/workflows/ci.yml) also installs the pinned test plugins. Results using those dependencies are mixed.
 
-### Run
+| Command | What it checks today |
+| --- | --- |
+| `make check` | Workspace compilation |
+| `make test-rust-workspace` | Workspace tests without the Python bridge or extension. Needs the pinned integration metadata. |
+| `make check-all` | Build, workspace and mixed bridge tests, and lint |
+| `make test-python` | Python extension and bridge suites |
+| `make test-integration` | Server integration tests |
+| `make test-ha-compat` | [Upstream tests with a mixed runtime](tests/ha_compat/README.md) |
+| `make test-compare` | [Separate API comparison](tests/comparison/README.md) with both servers running |
 
-```bash
-make run  # or: make run-release for optimized build
-```
-
-Or manually:
-```bash
-PYTHONPATH="$(pwd)/crates/ha-py-bridge/python:$(pwd)/.venv/lib/python3.13/site-packages" \
-  HA_CONFIG_DIR="$(pwd)/tests/config" \
-  HA_FRONTEND_PATH="$(pwd)/.venv/lib/python3.13/site-packages/hass_frontend" \
-  ./target/debug/homeassistant
-```
-
-Open http://localhost:8123
-
-### Testing with a Production Backup
-
-You can run the Rust server against a real Home Assistant backup to verify integration loading and frontend behavior.
-
-1. **Restore a backup** into a local directory (e.g. via HA's backup download):
-   ```bash
-   mkdir -p /tmp/ha-config && cd /tmp/ha-config
-   tar xzf ~/Downloads/your-ha-backup.tar.gz
-   # The backup extracts a data/ subdirectory containing configuration.yaml, .storage/, etc.
-   ```
-
-2. **Create an integration allowlist** to control which Python integrations load:
-   ```bash
-   cat > /tmp/ha-config/data/ha_python_integration_allowlist.yaml <<'EOF'
-   integrations:
-     - sun
-     - uptime
-     # Add your integrations here
-   EOF
-   ```
-
-3. **Run the server** pointing at the `data/` subdirectory (not the parent):
-   ```bash
-   CONFIG_DIR=/tmp/ha-config/data make run-release
-   ```
-   This sets `PYTHONPATH`, `HA_FRONTEND_PATH`, and `HA_COMPONENTS_PATH` automatically via the Makefile. To use a different port:
-   ```bash
-   CONFIG_DIR=/tmp/ha-config/data HA_PORT=8124 make run-release
-   ```
-
-4. Open http://localhost:8123 (or your custom port). The vendored frontend from the `hass_frontend` pip package is served automatically.
-
-**Important**: `HA_CONFIG_DIR` must point to the directory containing `configuration.yaml` and `.storage/`. In a backup, that's the `data/` subdirectory — not the backup root.
-
-### Environment Variables
-
-| Variable | Purpose | Default |
-|----------|---------|---------|
-| `PYTHONPATH` | Paths for embedded Python interpreter | - |
-| `HA_CONFIG_DIR` | Configuration directory | `./config` |
-| `HA_FRONTEND_PATH` | Path to hass_frontend package | - |
-| `HA_COMPONENTS_PATH` | Path to HA Python components | - |
-| `HA_PORT` | Server port | `8123` |
-
-## Development
-
-### Testing
-
-```bash
-make test              # Run all Rust tests
-make python-test       # Build wheel and run pytest
-make ha-compat-test    # Run HA compatibility tests (76/77 passing)
-make dev               # Run all dev checks (fmt, clippy, test)
-```
-
-### Project Structure
-
-```
-crates/
-├── ha-api/               # REST + WebSocket API (axum)
-├── ha-automation/        # Trigger-Condition-Action engine
-├── ha-components/        # Built-in components (persistent_notification, system_log, input_*)
-├── ha-config/            # YAML loading, !include, !secret
-├── ha-config-entries/    # ConfigEntry lifecycle with FSM
-├── ha-core/              # Core types (EntityId, State, Event, Context)
-├── ha-event-bus/         # Pub/sub event system
-├── ha-py-bridge/         # PyO3 bridge and Python shim layer
-├── ha-recorder/          # SQLite history storage
-├── ha-registries/        # Entity/Device/Area/Floor/Label registries
-├── ha-script/            # Script executor
-├── ha-server/            # Main binary
-├── ha-service-registry/  # Service registration and dispatch
-├── ha-state-store/       # Entity state management with domain indexing
-├── ha-template/          # Jinja2-compatible templates (minijinja)
-└── ha-test-comparison/   # Comparison test infrastructure
-```
-
-## Architecture
-
-The server runs as a standalone Rust binary with an embedded Python interpreter for loading existing Home Assistant integrations.
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    Rust Server (ha-server)                  │
-├─────────────────────────────────────────────────────────────┤
-│  Frontend Serving     │  REST API         │  WebSocket API  │
-├─────────────────────────────────────────────────────────────┤
-│  EventBus  │  StateStore    │  ServiceRegistry  │  Config   │
-├─────────────────────────────────────────────────────────────┤
-│                 Python Bridge (PyO3)                        │
-│  Loads integrations from homeassistant.components.*         │
-└─────────────────────────────────────────────────────────────┘
-```
-
-## License
-
-See [LICENSE](LICENSE) for details.
+Use [the workspace manifest](Cargo.toml) to find crates and [the glossary](CONTEXT.md) for project terms. Historical plans and assessments explain previous work. GitHub owns the active backlog.
