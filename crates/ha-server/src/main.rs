@@ -1494,7 +1494,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// Helper to create a HomeAssistant instance with test registries
-    fn create_test_hass(temp_dir: &TempDir) -> HomeAssistant {
+    pub(super) fn create_test_hass(temp_dir: &TempDir) -> HomeAssistant {
         let registries = Arc::new(Registries::new(temp_dir.path()));
         HomeAssistant::new(temp_dir.path(), registries)
     }
@@ -2244,32 +2244,59 @@ input_boolean:
     }
 
     #[cfg(feature = "python")]
+    pub(super) async fn light_api_request(
+        addr: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
+    }
+
+    #[cfg(feature = "python")]
+    pub(super) async fn with_light_test_api(
+        hass: &HomeAssistant,
+        config_dir: &Path,
+        run: impl AsyncFnOnce(&str),
+    ) {
+        let api = build_api_state(
+            hass,
+            CoreConfig::default(),
+            config_dir,
+            Vec::new(),
+            None,
+            None,
+        );
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = port.local_addr().unwrap().to_string();
+        // The public server binds its own listener. Poll it first on this runtime.
+        drop(port);
+        tokio::select! {
+            biased;
+            result = ha_api::start_server(api, &addr) => panic!("API server stopped: {result:?}"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), run(&addr)) => {
+                result.expect("loopback API requests timed out");
+            }
+        }
+    }
+
+    #[cfg(feature = "python")]
     #[tokio::test]
     async fn light_stays_off_when_public_turn_on_cannot_dispatch() {
-        use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::{TcpListener, TcpStream};
-
-        async fn request(
-            addr: &str,
-            method: &str,
-            path: &str,
-            body: &str,
-        ) -> (u16, serde_json::Value) {
-            let mut stream = TcpStream::connect(addr).await.unwrap();
-            let request = format!(
-                "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
-                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(request.as_bytes()).await.unwrap();
-            let mut response = String::new();
-            stream.read_to_string(&mut response).await.unwrap();
-            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
-            let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
-            (status, serde_json::from_str(body).unwrap())
-        }
-
         let temp_dir = TempDir::new().unwrap();
         let hass = create_test_hass(&temp_dir);
         let entity_id = "light.hall";
@@ -2290,35 +2317,20 @@ input_boolean:
             None,
         );
         assert!(hass.services.has_service("light", "turn_on"));
-        let api = build_api_state(
-            &hass,
-            CoreConfig::default(),
-            temp_dir.path(),
-            Vec::new(),
-            None,
-            None,
-        );
-        let port = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = port.local_addr().unwrap().to_string();
-        // The public server binds its own listener. Poll it first on this runtime.
-        drop(port);
-        tokio::select! {
-            biased;
-            result = ha_api::start_server(api, &addr) => panic!("API server stopped: {result:?}"),
-            result = tokio::time::timeout(Duration::from_secs(5), async {
+        with_light_test_api(&hass, temp_dir.path(), async |addr| {
                 let path = "/api/states/light.hall";
-                let (status, before) = request(&addr, "GET", path, "").await;
+                let (status, before) = light_api_request(addr, "GET", path, "").await;
                 assert_eq!(status, 200);
                 assert_eq!(before["state"], STATE_OFF);
 
-                let (call_status, reply) = request(
-                    &addr,
+                let (call_status, reply) = light_api_request(
+                    addr,
                     "POST",
                     "/api/services/light/turn_on",
                     r#"{"entity_id":"light.hall"}"#,
                 )
                 .await;
-                let (status, after) = request(&addr, "GET", path, "").await;
+                let (status, after) = light_api_request(addr, "GET", path, "").await;
                 assert_eq!(status, 200);
                 assert_eq!(
                     after["state"], STATE_OFF,
@@ -2340,12 +2352,11 @@ input_boolean:
                     HashMap::new(),
                     report_context.clone(),
                 );
-                let (status, observed) = request(&addr, "GET", path, "").await;
+                let (status, observed) = light_api_request(addr, "GET", path, "").await;
                 assert_eq!(status, 200);
                 assert_eq!(observed["state"], STATE_ON);
                 assert_eq!(observed["context"]["id"], report_context.id);
-            }) => result.expect("loopback API requests timed out"),
-        }
+        }).await;
     }
 
     // =========================================================================
