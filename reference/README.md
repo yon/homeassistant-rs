@@ -60,8 +60,9 @@ only after the unchanged assertion and every negative control behave as expected
   A control catches the import error and continues with a valid Rust reply.
   The assertion passes, but the recorded attempt disqualifies the run.
   The isolated image keeps Core out even if this diagnostic fails.
-- Each preflight, fault and clean run has a distinct ID. Before upload, check
-  all seven IDs, the import records and the matching receipt IDs. If a check
+- The checker allocates seven distinct IDs before the first preflight. Before
+  upload it checks each ID and import record, then matches Rust receipts to
+  the expected run, build, revision, request and process. If a check
   fails, preserve the failed evidence separately and rerun the full command.
   Do not fill gaps from an earlier run.
 - CI uses the base checkout's checker for Rust changes. A checker change runs

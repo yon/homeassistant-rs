@@ -12,9 +12,8 @@ import { checkCases, checkEvidence, digest } from './judge';
 const isolated = ['run', '--pull=never', '--rm', '--network=none', '--read-only', '--cap-drop=ALL',
   '--security-opt=no-new-privileges', '--pids-limit=32', '--memory=256m', '--tmpfs=/tmp:rw,noexec,size=8m'];
 
-function rejectDependency(image: string) {
+function rejectDependency(image: string, run: string) {
   // Exercise the real preflight with an unexpected transitive distribution.
-  const run = crypto.randomUUID();
   const probe = spawnSync('docker', [...isolated, '--name', `pytest-${run}`, '--entrypoint', '/env/bin/python', image, '-IB', '-c', `
 import pathlib, runpy, sys
 pathlib.Path('/tmp/homeassistant-1.dist-info').mkdir()
@@ -38,8 +37,7 @@ def attempt(*args, **kwargs):
 pytest.main = attempt
 runpy.run_path('binding.py', run_name='__main__')`;
 
-async function exercise(image: string, artifact: string | null, context: string, revision: string, fault?: 'repair' | 'import') {
-  const run = crypto.randomUUID();
+async function exercise(image: string, artifact: string | null, context: string, revision: string, run: string, fault?: 'repair' | 'import') {
   const client = `pytest-${run}`;
   const instance = `rust-${crypto.randomUUID()}`;
   const entry = fault === 'import' ? ['--entrypoint', '/env/bin/python', image, '-IB', '-c', caughtImport] : [image];
@@ -88,15 +86,19 @@ async function run(dir: string, repo: string) {
   for (const [key, value] of Object.entries({...pin, track:'stable', outcome:'passed'})) assert.equal(stock[key], value);
   const revision = execFileSync('git',['-C',repo,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
   const binding = pythonImage(join(dir,'python'));
-  const dependency = rejectDependency(binding.image);
+  // Allocate the expected identities before the first probe, independently of its output.
+  const runs = {
+    dependency:crypto.randomUUID(), noBinding:crypto.randomUUID(), missing:crypto.randomUUID(),
+    broken:crypto.randomUUID(), repaired:crypto.randomUUID(), caught:crypto.randomUUID(), good:crypto.randomUUID(),
+  };
+  const dependency = rejectDependency(binding.image, runs.dependency);
   const context = stock.observation.context.id;
-  const run = crypto.randomUUID();
-  const probe = spawnSync('docker', [...isolated, '--name', `pytest-${run}`, binding.image, context], {encoding:'utf8', timeout:30000});
+  const probe = spawnSync('docker', [...isolated, '--name', `pytest-${runs.noBinding}`, binding.image, context], {encoding:'utf8', timeout:30000});
   assert.equal(probe.status, 1);
   assert.equal(probe.stdout, '');
   assert.match(probe.stderr, /missing Rust binding before collection/);
-  const noBinding = {run, status:probe.status, reason:probe.stderr.trim()};
-  const missing = await exercise(binding.image, null, context, revision);
+  const noBinding = {run:runs.noBinding, status:probe.status, reason:probe.stderr.trim()};
+  const missing = await exercise(binding.image, null, context, revision, runs.missing);
   assert.equal(missing.status, 1);
   assert.equal(missing.failure[0], 'ConnectionError');
   console.log('Rejected unexpected distribution and missing Rust endpoint.');
@@ -104,7 +106,7 @@ async function run(dir: string, repo: string) {
   const artifact = rustImage(join(dir,'good'),repo,revision,false);
   const mutant = rustImage(join(dir,'broken'),repo,revision,true);
   assert.notEqual(mutant, artifact);
-  const broken = await exercise(binding.image,mutant,context,revision);
+  const broken = await exercise(binding.image,mutant,context,revision,runs.broken);
   assert.equal(broken.status,1);
   assert.deepEqual(broken.failure, ['AssertionError','test_state_as_dict',29]);
   assert.deepEqual(broken.phases, ['setup','call','teardown'].map(p => [pin.test,p,p === 'call' ? 'failed':'passed',false]));
@@ -114,14 +116,14 @@ async function run(dir: string, repo: string) {
   assert.deepEqual(broken.presented,incomplete);
   console.log('Omitting last_reported in Rust failed the unchanged dictionary equality assertion.');
 
-  const repaired = await exercise(binding.image,mutant,context,revision,'repair');
+  const repaired = await exercise(binding.image,mutant,context,revision,runs.repaired,'repair');
   assert.equal(repaired.status,0);
   checkCases([pin.test],repaired.phases);
   assert.deepEqual(repaired.presented,stock.observation);
   assert.throws(() => checkEvidence(repaired.receipt,stock.observation,repaired), /Rust output disagrees/);
   console.log('Rejected an adapter repair even though pytest passed.');
 
-  const caught = await exercise(binding.image,artifact,context,revision,'import');
+  const caught = await exercise(binding.image,artifact,context,revision,runs.caught,'import');
   checkCases([pin.test], caught.phases);
   assert.deepEqual(caught.raw, stock.observation);
   assert.deepEqual(caught.presented, stock.observation);
@@ -129,16 +131,16 @@ async function run(dir: string, repo: string) {
   assert.deepEqual(caught.imports, ['homeassistant']);
   console.log('Rejected a caught Python Core import even though pytest passed.');
 
-  const good = await exercise(binding.image,artifact,context,revision);
+  const good = await exercise(binding.image,artifact,context,revision,runs.good);
   assert.equal(good.status,0);
   assert.equal(good.failure,null);
   checkCases([pin.test], good.phases);
   assert.equal(good.request,broken.request);
-  const common = {lane:'strict', operation:'State.as_dict', revision, run:good.run, artifact};
+  const common = {lane:'strict', operation:'State.as_dict', revision, run:runs.good, artifact};
   const receipt = {...common, request:good.request, instance:good.instance};
   checkEvidence(receipt,stock.observation,good);
   assert.throws(() => checkEvidence(receipt,stock.observation,{...good,receipt:broken.receipt}), /Foreign receipt/);
-  const report = {pin,binding,receipt,dependency,noBinding,missing,mutant,broken,repaired,caught,good};
+  const report = {pin,binding,runs,receipt,dependency,noBinding,missing,mutant,broken,repaired,caught,good};
   writeFileSync('strict-result.json', JSON.stringify(report,null,2)+'\n');
   requireReports('.');
   console.log(`${pin.test}: passed with isolated Rust State dictionary output.`);
