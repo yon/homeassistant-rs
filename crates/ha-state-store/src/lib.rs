@@ -6,10 +6,15 @@
 
 use dashmap::DashMap;
 use ha_core::events::{StateChangedData, StateReportedData};
-use ha_core::{Context, EntityId, State, MAX_STATE_LENGTH, STATE_UNKNOWN};
+use ha_core::{Context, EntityId, State, MAX_STATE_LENGTH};
 use ha_event_bus::EventBus;
 use std::sync::Arc;
 use tracing::{debug, instrument, trace, warn};
+
+mod live_value;
+
+use live_value::LiveStateValue;
+pub use live_value::StateLengthError;
 
 /// The state store tracks all entity states
 ///
@@ -75,7 +80,24 @@ impl StateStore {
         self.set_internal(entity_id, state, attributes, context, force_update)
     }
 
-    /// Internal implementation of state setting
+    /// Apply a public write, rejecting an overlong state before any mutation.
+    ///
+    /// # Errors
+    /// Returns an error when the value exceeds the live state character limit.
+    #[instrument(skip(self, state, attributes, context), fields(entity_id = %entity_id))]
+    pub fn try_set(
+        &self,
+        entity_id: EntityId,
+        state: impl Into<String>,
+        attributes: std::collections::HashMap<String, serde_json::Value>,
+        context: Context,
+        force_update: bool,
+    ) -> Result<State, StateLengthError> {
+        let state = LiveStateValue::validate(state.into())?;
+        Ok(self.commit(entity_id, state, attributes, context, force_update))
+    }
+
+    /// Internal writes log invalid input and substitute a valid fallback.
     fn set_internal(
         &self,
         entity_id: EntityId,
@@ -84,16 +106,36 @@ impl StateStore {
         context: Context,
         force_update: bool,
     ) -> State {
+        let state = LiveStateValue::validate(state.into()).unwrap_or_else(|error| {
+            warn!(
+                entity_id = %entity_id,
+                state_length = error.length(),
+                max_length = MAX_STATE_LENGTH,
+                "State exceeds maximum length, falling back to unknown"
+            );
+            LiveStateValue::unknown_fallback()
+        });
+        self.commit(entity_id, state, attributes, context, force_update)
+    }
+
+    fn commit(
+        &self,
+        entity_id: EntityId,
+        state: LiveStateValue,
+        attributes: std::collections::HashMap<String, serde_json::Value>,
+        context: Context,
+        force_update: bool,
+    ) -> State {
         let entity_id_str = entity_id.to_string();
         let domain = entity_id.domain().to_string();
-        let mut state_str = state.into();
+        let (state_str, fell_back) = state.into_parts();
 
         let old_state = self.states.get(&entity_id_str).map(|s| s.clone());
 
-        // Check if state and attributes are the same
+        // A substituted value is not an unchanged report of the original input.
         let same_state = old_state
             .as_ref()
-            .map(|s| s.state == state_str && !force_update)
+            .map(|s| s.state == state_str && !force_update && !fell_back)
             .unwrap_or(false);
         let same_attr = old_state
             .as_ref()
@@ -129,17 +171,6 @@ impl StateStore {
             self.event_bus.fire_typed(event_data, context);
 
             return updated;
-        }
-
-        // Validate state length - replace with STATE_UNKNOWN if too long
-        if !same_state && state_str.len() > MAX_STATE_LENGTH {
-            warn!(
-                entity_id = %entity_id,
-                state_length = state_str.len(),
-                max_length = MAX_STATE_LENGTH,
-                "State exceeds maximum length, falling back to unknown"
-            );
-            state_str = STATE_UNKNOWN.to_string();
         }
 
         let new_state = match &old_state {
@@ -271,7 +302,56 @@ pub type SharedStateStore = Arc<StateStore>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_core::STATE_UNKNOWN;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tracing::{field, span, Event, Level, Metadata, Subscriber};
+
+    struct FallbackWarning(Arc<AtomicBool>);
+
+    impl Subscriber for FallbackWarning {
+        fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+            metadata.is_event()
+                && *metadata.level() == Level::WARN
+                && metadata.target() == env!("CARGO_CRATE_NAME")
+        }
+
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            unreachable!("the test subscriber only enables events")
+        }
+
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+
+        fn event(&self, event: &Event<'_>) {
+            #[derive(Default)]
+            struct Fields {
+                entity: bool,
+                length: bool,
+                fallback: bool,
+            }
+
+            impl field::Visit for Fields {
+                fn record_debug(&mut self, field: &field::Field, value: &dyn std::fmt::Debug) {
+                    match field.name() {
+                        "entity_id" => self.entity = format!("{value:?}") == "sensor.long",
+                        "state_length" => self.length = format!("{value:?}") == "256",
+                        "message" => self.fallback = format!("{value:?}").contains("unknown"),
+                        _ => {}
+                    }
+                }
+            }
+
+            let mut fields = Fields::default();
+            event.record(&mut fields);
+            if fields.entity && fields.length && fields.fallback {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+    }
 
     fn test_store() -> StateStore {
         let event_bus = Arc::new(EventBus::new());
@@ -423,13 +503,54 @@ mod tests {
     }
 
     #[test]
-    fn state_exceeding_max_length_replaced_with_unknown() {
+    fn internal_write_warns_and_stores_unknown_for_256_ascii_characters() {
         let store = test_store();
-        let id = entity_id("sensor.long");
-        let long_state = "x".repeat(MAX_STATE_LENGTH + 1);
-        store.set(id, long_state, HashMap::new(), Context::default());
-        let state = store.get("sensor.long").expect("should exist");
-        assert_eq!(state.state, STATE_UNKNOWN);
+        for force in [false, true] {
+            let id = entity_id("sensor.long");
+            let long_state = "x".repeat(256);
+            let warning = Arc::new(AtomicBool::new(false));
+            tracing::subscriber::with_default(FallbackWarning(warning.clone()), || {
+                if force {
+                    store.set_with_force(id, long_state, HashMap::new(), Context::default(), true);
+                } else {
+                    store.set(id, long_state, HashMap::new(), Context::default());
+                }
+            });
+
+            let state = store.get("sensor.long").expect("should exist");
+            assert_eq!(state.state, STATE_UNKNOWN);
+            assert!(
+                warning.load(Ordering::Relaxed),
+                "the fallback warning must identify the entity and original length"
+            );
+        }
+    }
+
+    #[test]
+    fn dictionary_restore_preserves_256_ascii_characters() {
+        let value = "x".repeat(256);
+        let dictionary = serde_json::json!({ "entity_id": "sensor.long", "state": value });
+        let restored = State::from_dict(&dictionary, chrono::DateTime::UNIX_EPOCH, "context")
+            .expect("valid snapshot")
+            .expect("snapshot has a state");
+
+        assert_eq!(restored.state, value);
+    }
+
+    #[test]
+    fn internal_write_preserves_255_multibyte_characters() {
+        let store = test_store();
+        let state = "é".repeat(MAX_STATE_LENGTH);
+        store.set(
+            entity_id("light.bowl"),
+            &state,
+            HashMap::new(),
+            Context::default(),
+        );
+        assert_eq!(
+            store.get_state("light.bowl").as_deref(),
+            Some(state.as_str())
+        );
     }
 
     #[test]
