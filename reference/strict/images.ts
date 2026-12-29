@@ -9,13 +9,16 @@ import { propertyFaults, type PropertyFault } from './properties';
 const read = (path: string) => readFileSync(join(import.meta.dir, path), 'utf8');
 
 const mutations = {
-  dictionary: ['state.rs', '"last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),', ''],
+  dictionary: ['state.rs', [
+    '            "last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),',
+    '            "last_reported": isoformat(self.last_reported),',
+  ], ''],
   domain: ['entity_id.rs', '        &self.domain\n', `        "${propertyFaults.domain}"\n`],
   objectId: ['entity_id.rs', '        &self.object_id\n', `        "${propertyFaults.objectId}"\n`],
   fallbackName: ['state.rs', `Cow::Owned(self.entity_id.object_id().replace('_', " "))`,
     `Cow::Borrowed("${propertyFaults.fallbackName}")`],
   friendlyName: ['state.rs', 'Cow::Borrowed(name)', `Cow::Borrowed("${propertyFaults.friendlyName}")`],
-} satisfies Record<'dictionary' | PropertyFault, [string, string, string]>;
+} satisfies Record<'dictionary' | PropertyFault, [string, string | string[], string]>;
 
 function build(dir: string, kind: 'python'|'rust', mutate = false) {
   copyFileSync(join(import.meta.dir, `${kind}.Dockerfile`), join(dir, 'Dockerfile'));
@@ -67,8 +70,16 @@ export function rustImage(dir: string, repo: string, revision: string, fault?: k
     if (path.endsWith('Cargo.toml')) assert.equal(text, read(`../../${path}`));
     if (mutation && path === `${root}/src/${mutation[0]}`) {
       const [, before, after] = mutation;
-      assert.equal(text.split(before).length, 2, `Update the reviewed mutation: ${before}`);
-      text = text.replace(before, after);
+      if (typeof before === 'string') {
+        assert.equal(text.split(before).length, 2, `Update the reviewed mutation: ${before}`);
+        text = text.replace(before, after);
+      } else {
+        const lines = text.split('\n');
+        const matches = lines.flatMap((line, i) => before.includes(line) ? [i] : []);
+        assert.equal(matches.length, 1, `Update the reviewed mutation: ${before.join(' or ')}`);
+        lines.splice(matches[0], 1);
+        text = lines.join('\n');
+      }
       assert(!applied, 'Repeated mutation target');
       applied = true;
     }
