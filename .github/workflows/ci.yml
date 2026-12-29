@@ -23,11 +23,6 @@ jobs:
         with:
           bun-version: "1.5.0"
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -44,8 +39,11 @@ jobs:
             target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
-      - name: Lint Rust and first-party project files
-        run: make lint
+      - name: Prepare lint tools and dependencies
+        run: make setup-lint
+
+      - name: Lint all first-party files and verify the commit hook
+        run: make lint test-lint
 
   test-rust:
     runs-on: ubuntu-latest

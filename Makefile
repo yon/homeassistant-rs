@@ -69,7 +69,7 @@ fmt-check: ## Check if code is formatted correctly
 	cargo fmt --all -- --check
 
 .PHONY: lint
-lint: fmt-check clippy lint-makefile lint-project ## Run all local and CI linters
+lint: lint-static fmt-check clippy ## Run all local and CI linters
 
 .PHONY: lint-makefile
 lint-makefile: ## Check Makefile targets are alphabetized within sections
@@ -80,10 +80,12 @@ lint-makefile: ## Check Makefile targets are alphabetized within sections
 	       n++; targets[n]=target }' $(MAKEFILE_LIST) && echo "Makefile targets are alphabetized"
 
 .PHONY: lint-project
-lint-project: $(VENV_STAMP) ## Check first-party Markdown, Python, workflows, shell, TypeScript and ordering
-	@$(PYTHON) -m pip install --quiet --disable-pip-version-check --no-deps -r scripts/lint-requirements.txt
-	@bun test scripts/lint-project.test.ts
+lint-project: ## Check first-party Markdown, Python, workflows, shell, TypeScript and ordering
+	@cmp -s scripts/lint-requirements.txt $(VENV)/lint-requirements.txt || { echo "Lint tools missing or outdated. Run make setup."; exit 1; }
 	@bun scripts/lint-project.ts "$(VENV_BIN)"
+
+.PHONY: lint-static
+lint-static: lint-makefile lint-project ## Check project files without compiling Rust
 
 ##@ Development
 
@@ -115,9 +117,17 @@ run-release: $(VENV_STAMP) ## Run the Home Assistant server in release mode
 	$(RUN_ENV) cargo run --bin homeassistant --features python --release
 
 .PHONY: setup
-setup: $(VENV_STAMP) ## Setup development environment (git hooks, venv)
+setup: setup-lint ## Prepare offline lint and enable the Git hook
 	git config core.hooksPath .githooks
-	@echo "Git hooks configured. Pre-commit will run fmt, clippy, and tests."
+	@echo "Pre-commit checks staged files offline. Tests run separately."
+
+.PHONY: setup-lint
+setup-lint: $(VENV_STAMP) ## Install pinned lint tools and cache Rust dependencies
+	@test "$$(bun --version)" = "1.5.0" || { echo "Install Bun 1.5.0"; exit 1; }
+	@$(PYTHON) -m pip install --disable-pip-version-check --no-deps -r scripts/lint-requirements.txt
+	cp scripts/lint-requirements.txt $(VENV)/lint-requirements.txt
+	rustup toolchain install --no-self-update
+	cargo fetch
 
 .PHONY: watch
 watch: ## Watch for changes and rebuild (requires cargo-watch)
@@ -185,6 +195,10 @@ test-ha-compat: verify-python ## Verify the complete mixed HA suite
 .PHONY: test-integration
 test-integration: build $(VENV_STAMP) ## Run WebSocket API integration tests (starts Rust server automatically)
 	$(VENV_BIN)/pytest tests/integration/ -v
+
+.PHONY: test-lint
+test-lint: ## Test lint diagnostics and real Git commits
+	bun test scripts/lint-project.test.ts scripts/pre-commit.test.ts
 
 .PHONY: test-python
 test-python: verify-python ## Run all Python tests (shim + PyO3 extension + bridge)

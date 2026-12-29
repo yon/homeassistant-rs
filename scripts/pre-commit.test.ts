@@ -48,12 +48,15 @@ function repository(cwd: string) {
   git("config", "user.email", "hook@example.invalid");
   git("config", "commit.gpgsign", "false");
   git("config", "core.hooksPath", ".githooks");
-  for (const path of [".githooks", "scripts", "Makefile", "rust-toolchain.toml", ".github/workflows/ci.yml"]) {
+  for (const path of [
+    ".githooks", "Makefile", "rust-toolchain.toml", ".github/workflows/ci.yml",
+    "scripts/lint-alpha.py", "scripts/lint-project.ts", "scripts/lint-requirements.txt",
+  ]) {
     cpSync(path, join(cwd, path), { recursive: true });
   }
   write(".gitignore", "guard/\n.venv/\ntarget/\nCargo.lock\n");
   write(".venv/.stamp", "");
-  rmSync(join(cwd, "scripts/score.py"));
+  cpSync("scripts/lint-requirements.txt", join(cwd, ".venv/lint-requirements.txt"));
   write("scripts/lint-baseline.txt", "");
   mkdirSync(join(cwd, "src"));
   write("Cargo.toml", '[package]\nname = "example"\nversion = "0.1.0"\nedition = "2021"\n');
@@ -61,7 +64,11 @@ function repository(cwd: string) {
   write("README.md", "# Example\n");
   write("example.py", "x = 1\n");
   git("add", ".");
-  return { git, write, commit, cwd, allowCargo: () => rmSync(join(guard, "cargo")), forbidCargo: () => shim(join(guard, "cargo"), reject) };
+  return {
+    git, write, commit, cwd,
+    allowCargo: () => rmSync(join(guard, "cargo")),
+    forbidCargo: () => shim(join(guard, "cargo"), reject),
+  };
 }
 
 test("an unstaged fix cannot hide a staged error or change either copy", () => fixture(({ git, write, commit, cwd }) => {
@@ -99,3 +106,32 @@ test("missing lint tools block commits with setup instructions", () => fixture((
   expect(result.status, result.log).toBe(1);
   expect(result.log).toContain("make setup");
 }), 30000);
+
+test("changing staged tool pins requires setup before lint can pass", () => fixture(({ git, write, commit }) => {
+  write("scripts/lint-requirements.txt", "ruff==0.0.1\n");
+  git("add", "scripts/lint-requirements.txt");
+  const result = commit();
+  expect(result.status, result.log).toBe(1);
+  expect(result.log).toContain("make setup");
+}), 30000);
+
+// Each broken input must reach its own checker, not just fail for some other reason.
+for (const [file, source, diagnostic] of [
+  ["README.md", "#No space\n", "MD018"],
+  ["bad hook", "#!/bin/sh\necho $1\n", "SC2086"],
+  ["bad.ts", "const broken = ;\n", "bad.ts"],
+  [".github/workflows/bad.yml", "on: push\njobs: {}\n", "bad.yml"],
+  ["Makefile", "\n.PHONY: zulu\n.PHONY: alpha\n", "alpha should come before zulu"],
+  ["src/lib.rs", "mod zulu;\nmod alpha;\n", "not alphabetized"],
+  ["src/lib.rs", "pub fn   example() {}\n", "Diff in"],
+  ["src/lib.rs", "pub fn example() -> i32 {\n    1 + 0\n}\n", "identity_op"],
+]) {
+  test(`a commit rejects ${diagnostic} in ${file}`, () => fixture(({ cwd, write, git, commit }) => {
+    const prefix = file === "Makefile" ? readFileSync(join(cwd, file), "utf8") : "";
+    write(file, prefix + source);
+    git("add", file);
+    const result = commit();
+    expect(result.status, result.log).toBe(1);
+    expect(result.log).toContain(diagnostic);
+  }), 30000);
+}

@@ -1,18 +1,33 @@
 #!/bin/bash
-set -e
+set -eu
 
-echo "Running pre-commit checks..."
+# Git can supply a temporary index for a path-only commit. Resolve it before
+# changing directories. Never stash, format, or overwrite the working copy.
+snapshot=$(mktemp -d "${TMPDIR:-/tmp}/ha-lint.XXXXXXXX")
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --ignore-skip-worktree-bits --prefix="$snapshot/"
 
-# Format check
-echo "Checking formatting..."
-make fmt-check
+if [[ ! -f .venv/.stamp ]] || ! command -v bun >/dev/null; then
+    echo 'Missing lint tools. Install Bun and run make setup.' >&2
+    exit 1
+fi
+ln -s "$PWD/.venv" "$snapshot/.venv"
+export CARGO_TARGET_DIR="$PWD/target" CARGO_NET_OFFLINE=true RUSTUP_AUTO_INSTALL=0
 
-# Alphabetization check (staged files only)
-echo "Checking alphabetization..."
-./scripts/lint-alpha.py --staged
+# Treat renames as deletion plus addition, including moves out of Rust.
+checks=lint
+if git diff --cached --quiet --no-renames -- . ':(exclude,icase)*.md' ':(exclude,icase)*.markdown'; then
+    checks=lint-static
+    echo 'Documentation only: skipping Rust compilation.'
+else
+    [[ $? == 1 ]] || exit 1
+fi
 
-# Lint
-echo "Running clippy..."
-make clippy
-
-echo "All pre-commit checks passed!"
+GIT_INDEX_FILE=$(git rev-parse --path-format=absolute --git-path index)
+GIT_DIR=$(git rev-parse --absolute-git-dir)
+export GIT_INDEX_FILE GIT_DIR GIT_WORK_TREE="$snapshot"
+# A stable Python path lets Cargo reuse the bridge dependencies across snapshots.
+if ! make -C "$snapshot" PYO3_PYTHON="$PWD/.venv/bin/python" "$checks"; then
+    echo 'Staged lint failed. For missing tools or cached dependencies, run make setup.' >&2
+    exit 1
+fi
