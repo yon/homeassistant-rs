@@ -7,6 +7,7 @@ import os
 import sys
 from contextlib import ExitStack, contextmanager, redirect_stdout
 from importlib import import_module
+from importlib.metadata import distribution
 from importlib.util import find_spec
 from pathlib import Path
 from types import MappingProxyType, ModuleType
@@ -299,8 +300,13 @@ def main() -> int:
                     raise BoundaryError("Python Core is available in the strict environment")
                 sys.meta_path.insert(0, batch)
             else:
-                # The installed orjson metadata does not prove the upstream redirect is active.
-                if import_module("orjson") is not import_module("meteorjson"):
+                # Check the selected shim before any orjson loader can run.
+                redirect = distribution("meteorjson-orjson").locate_file(
+                    "_meteorjson_orjson/orjson/__init__.py"
+                )
+                spec = find_spec("orjson")
+                if (spec is None or spec.origin != str(redirect)
+                        or import_module("orjson") is not import_module("meteorjson")):
                     raise BoundaryError("Upstream JSON redirect is not active")
             batch.binding = load_binding("template_binding" if options.target == TEMPLATE
                                          else "unit_conversion")

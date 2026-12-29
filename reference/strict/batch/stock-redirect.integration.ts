@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +12,7 @@ import templatePlan from './template-plan.json';
 import unitPlan from './unit-plan.json';
 
 const plans = { units: unitPlan, template: templatePlan };
+const plainOrjsonLoaded = 'HA_STOCK_PLAIN_ORJSON_EXECUTED';
 
 function checkRedirect(upstream: string, suite: Suite) {
   const scratch = mkdtempSync(join(tmpdir(), 'ha-stock-redirect-'));
@@ -26,14 +27,26 @@ function checkRedirect(upstream: string, suite: Suite) {
     const python = join(venv, 'bin/python');
     const env = { PATH: `${venv}/bin:/usr/bin:/bin`, TMPDIR: scratch, UV_OFFLINE: '1' };
     const probe = (code: string) => execFileSync(python, ['-IB', '-c', code], { cwd: source, env, encoding: 'utf8' }).trim();
+    const distributionFile = (name: string, path: string) => probe('from importlib.metadata import distribution; ' +
+      `print(distribution(${JSON.stringify(name)}).locate_file(${JSON.stringify(path)}))`);
+    const resolvedOrigin = () => probe('import sys; from importlib.util import find_spec; ' +
+      'print(find_spec("orjson").origin); assert "orjson" not in sys.modules');
+    const redirectOrigin = distributionFile('meteorjson-orjson', '_meteorjson_orjson/orjson/__init__.py');
+    assert.equal(resolvedOrigin(), redirectOrigin);
     assert.equal(probe('import orjson, meteorjson; print(orjson is meteorjson)'), 'True');
 
     // Model a broken install: the redirect distribution still has its metadata,
     // but Python cannot see its installed startup file. Both real JSON packages remain.
-    const startup = probe('from importlib.metadata import distribution; ' +
-      'print(distribution("meteorjson-orjson").locate_file("meteorjson_orjson_startup.pth"))');
+    const startup = distributionFile('meteorjson-orjson', 'meteorjson_orjson_startup.pth');
     renameSync(startup, join(scratch, 'inactive-startup.pth'));
-    assert.equal(probe('import orjson, meteorjson; print(orjson is meteorjson)'), 'False');
+    const plainOrigin = distributionFile('orjson', 'orjson/__init__.py');
+    assert.notEqual(plainOrigin, redirectOrigin);
+    assert.equal(resolvedOrigin(), plainOrigin);
+    // A fresh inode protects uv's cache. The marker catches dynamic imports that importtime can miss.
+    renameSync(plainOrigin, join(scratch, 'inactive-orjson-init.py'));
+    writeFileSync(plainOrigin, `import sys\nprint(${JSON.stringify(plainOrjsonLoaded)}, file=sys.stderr)\n`, {
+      flag: 'wx',
+    });
 
     const result = spawnSync(python, ['-IB', '-X', 'importtime', join(import.meta.dir, 'plugin.py'),
       '--lane', 'stock', '--run-id', randomUUID(), '--root', source, '--', target], {
@@ -49,6 +62,10 @@ function checkRedirect(upstream: string, suite: Suite) {
     assert.match(`${result.stderr}\n${result.stdout}`, /Upstream JSON redirect is not active/i);
     assert(!records.some(record => record.kind !== 'end'), 'Stock emitted test evidence without a verified redirect');
     assert.doesNotMatch(result.stderr, /^import time:[^\n]*\|\s*homeassistant(?:\.|\s|$)/m);
+    assert.deepEqual(result.stderr.split('\n').filter(line => line === plainOrjsonLoaded), [],
+      `${suite} stock executed the non-redirected loader before rejecting it`);
+    assert.deepEqual(result.stderr.match(/^import time:[^\n]*\|[ \t]*orjson(?:\.[^\s]+)?[ \t]*$/gm) ?? [],
+      [], `${suite} stock loaded orjson before rejecting the broken redirect`);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

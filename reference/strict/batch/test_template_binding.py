@@ -261,14 +261,22 @@ def test_explicit_null_membership_source_and_verbatim_rust_diagnostic(caplog):
     assert peer.presented == [reply]
 
 
-@pytest.mark.parametrize("emitted", [
-    pytest.param((_ENUM_DIAGNOSTIC,), id="unchanged"),
-    pytest.param((f"{_ENUM_DIAGNOSTIC}.",), id="altered"),
-    pytest.param((), id="dropped"),
-    pytest.param((_ENUM_DIAGNOSTIC, _ENUM_DIAGNOSTIC), id="extra"),
-])
+@pytest.mark.parametrize(
+    ("emitted", "representable"),
+    [
+        pytest.param(((logging.ERROR, _ENUM_DIAGNOSTIC),), True, id="unchanged"),
+        pytest.param(((logging.ERROR, f"{_ENUM_DIAGNOSTIC}."),), True, id="altered"),
+        pytest.param((), True, id="dropped"),
+        pytest.param(((logging.ERROR, _ENUM_DIAGNOSTIC),) * 2, False, id="extra"),
+        pytest.param(((logging.CRITICAL, _ENUM_DIAGNOSTIC),), False, id="critical-not-error"),
+        pytest.param(
+            ((logging.ERROR, _ENUM_DIAGNOSTIC), (logging.WARNING, "extra record")),
+            False, id="error-plus-warning",
+        ),
+    ],
+)
 def test_strict_trace_accounts_for_the_diagnostic_records_pytest_sees(
-    monkeypatch, caplog, tmp_path, emitted,
+    monkeypatch, caplog, tmp_path, emitted, representable,
 ):
     case_id = "diagnostic:1"
     raw = json.dumps({
@@ -285,13 +293,13 @@ def test_strict_trace_accounts_for_the_diagnostic_records_pytest_sees(
         SimpleNamespace(entity_id="test.test"), "state", modules[_FIXTURE].Brewery,
     )
 
-    if emitted != (_ENUM_DIAGNOSTIC,):
+    unchanged = emitted == ((logging.ERROR, _ENUM_DIAGNOSTIC),)
+    if not unchanged:
         logger = logging.getLogger(_PACKAGE)
-        log_error = logger.error
 
         def change_emission(_message, *_args, **kwargs):
-            for message in emitted:
-                log_error("%s", message, **kwargs)
+            for level, message in emitted:
+                logger.log(level, "%s", message, **kwargs)
 
         monkeypatch.setattr(logger, "error", change_emission)
 
@@ -304,17 +312,16 @@ def test_strict_trace_accounts_for_the_diagnostic_records_pytest_sees(
     rows = [json.loads(line) for line in wire.getvalue().splitlines()]
     assert [row["op"] for row in rows if row["kind"] == "call"] == ["template.validate"]
     traces = [row["result"] for row in rows if row["kind"] == "trace"]
-    assert caplog.record_tuples == [(_PACKAGE, logging.ERROR, message) for message in emitted]
-    if len(emitted) > 1:
-        # Even identical records cannot be collapsed into the wire's single diagnostic.
+    assert caplog.record_tuples == [(_PACKAGE, level, message) for level, message in emitted]
+    if not representable:
         assert traces == []
         assert error is not None and "diagnostic" in str(error).lower()
         assert batch.errors == [str(error)]
     else:
         assert error is None and not batch.errors
-        assert traces == [_ok("null", next(iter(emitted), None))]
+        assert traces == [_ok("null", emitted[0][1] if emitted else None)]
         # The unchanged evidence gate compares the whole raw result to this trace.
-        assert (traces == [json.loads(raw)["result"]]) is (emitted == (_ENUM_DIAGNOSTIC,))
+        assert (traces == [json.loads(raw)["result"]]) is unchanged
 
 
 def test_list_of_strings_preserves_python_types_and_does_not_stringify_locally():
@@ -425,8 +432,15 @@ def test_caught_input_encoding_error_invalidates_before_sending_a_call(caplog):
     assert not caplog.records
 
 
-def test_stock_observes_real_return_identity_and_log_without_counting_nested_calls(
-    monkeypatch, caplog,
+@pytest.mark.parametrize(
+    "level",
+    [
+        pytest.param(logging.ERROR, id="error"),
+        pytest.param(logging.WARNING, id="warning-without-error"),
+    ],
+)
+def test_stock_observes_nested_validator_records_and_rejects_unrepresentable_levels(
+    monkeypatch, caplog, level,
 ):
     # A stand-in public callable exposes exact observations for this red test.
     # The combined run must use the real pinned installed validators instead.
@@ -440,7 +454,7 @@ def test_stock_observes_real_return_identity_and_log_without_counting_nested_cal
     def boolean(_entity, _attribute, *_args, **_kwargs):
         def apply(value):
             invocations.append(("nested", value))
-            logging.getLogger(_VALIDATORS).error("%s", emitted)
+            logging.getLogger(_VALIDATORS).log(level, "%s", emitted)
             return False
 
         return apply
@@ -471,16 +485,26 @@ def test_stock_observes_real_return_identity_and_log_without_counting_nested_cal
 
     value = ["keep the same object"]
     entity = SimpleNamespace(entity_id=None, name="Test")
+    error = None
+    actual = None
     with instrument_stock(observe):
-        actual = source.item_in_list(entity, "state", [value])(value)
-    assert actual is value
+        try:
+            actual = source.item_in_list(entity, "state", [value])(value)
+        except BindingError as caught:
+            error = caught
+    assert caplog.record_tuples == [(_VALIDATORS, level, emitted)]
     assert invocations == [("outer", value), ("nested", value)]
+    assert source.item_in_list is membership
+    assert source.boolean is boolean
+    if level == logging.WARNING:
+        assert observed == []
+        assert error is not None and "diagnostic" in str(error).lower()
+        return
+    assert error is None
+    assert actual is value
     assert len(observed) == 1
     op, args, result = observed[0]
     assert op == "template.validate"
     assert args["validator"]["kind"] == "item_in_list"
     assert args["input"]["value"]["kind"] == "list"
     assert result == _ok("input", emitted)
-    assert [record.getMessage() for record in caplog.records] == [emitted]
-    assert source.item_in_list is membership
-    assert source.boolean is boolean

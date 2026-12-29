@@ -370,12 +370,12 @@ def build_strict_binding(
 
 class _LogCapture(logging.Handler):
     def __init__(self):
-        super().__init__(logging.ERROR)
-        self.messages: list[str] = []
+        super().__init__()
+        self.records: list[tuple[int, str]] = []
 
     def emit(self, record: logging.LogRecord) -> None:
         if record.name in (_PACKAGE, _VALIDATORS):
-            self.messages.append(record.getMessage())
+            self.records.append((record.levelno, record.getMessage()))
 
 
 def _capture_result(perform, *, original=_MISSING, retain_identity=False) -> Presented:
@@ -385,9 +385,13 @@ def _capture_result(perform, *, original=_MISSING, retain_identity=False) -> Pre
         value = perform()
     finally:
         _LOG.removeHandler(capture)
-    if len(capture.messages) > 1:
+    if len(capture.records) > 1:
         raise BindingError("multiple diagnostics for one template call")
-    diagnostic = next(iter(capture.messages), None)
+    diagnostic = None
+    if capture.records:
+        level, diagnostic = capture.records[0]
+        if level != logging.ERROR:
+            raise BindingError("template diagnostic did not have ERROR level")
     return Presented(value, _observe_value(
         value, diagnostic, original=original, retain_identity=retain_identity,
     ))
