@@ -4,6 +4,9 @@
 # Run from the repository root: make -f tests/Makefile <target>
 # Or use the convenience targets in the root Makefile.
 
+BOXINGTON := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/../scripts/boxington)
+export PATH := $(BOXINGTON):$(PATH)
+
 # Configuration
 HA_VERSION ?= 2026.1.1
 HA_IMAGE ?= ghcr.io/home-assistant/home-assistant:$(HA_VERSION)
@@ -83,17 +86,17 @@ compare: ## Run API comparison tests (requires both servers running)
 	@echo "Python HA: $(PYTHON_HA_URL)"
 	@echo "Rust HA: $(RUST_HA_URL)"
 	PYTHON_HA_URL=$(PYTHON_HA_URL) RUST_HA_URL=$(RUST_HA_URL) HA_VERSION=$(HA_VERSION) \
-		cargo test -p ha-test-comparison -- --ignored --nocapture
+		"$(BOXINGTON)/cargo" test -p ha-test-comparison -- --ignored --nocapture
 
 .PHONY: compare-basic
 compare-basic: ## Run only basic endpoint comparisons
 	PYTHON_HA_URL=$(PYTHON_HA_URL) RUST_HA_URL=$(RUST_HA_URL) HA_VERSION=$(HA_VERSION) \
-		cargo test -p ha-test-comparison test_basic_endpoints -- --ignored --nocapture
+		"$(BOXINGTON)/cargo" test -p ha-test-comparison test_basic_endpoints -- --ignored --nocapture
 
 .PHONY: compare-ci
 compare-ci: ha-start ## Full CI comparison (start HA, test, stop) - used by CI
 	@echo "Starting Rust HA server..."
-	HA_PORT=$(RUST_HA_PORT) cargo run --bin homeassistant &
+	HA_PORT=$(RUST_HA_PORT) "$(BOXINGTON)/cargo" run --bin homeassistant &
 	@sleep 5
 	$(MAKE) compare || (pkill -f "target/debug/homeassistant" || true; $(MAKE) ha-stop; exit 1)
 	@pkill -f "target/debug/homeassistant" || true
