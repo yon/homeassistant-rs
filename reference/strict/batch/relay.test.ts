@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Call, Reply } from './evidence';
+import type { Call } from './evidence';
 import { type Lane, type RelayPlan, relayStrictBatch } from './relay';
 import { publishBatch } from './run';
 
@@ -13,17 +13,20 @@ const plan: RelayPlan = {
   rustInstance: '00000000-0000-4000-8000-000000000002', timeoutMs: 5_000,
 };
 const env = { v: 1 as const, run_id: plan.runId };
-const caseIdentity = { case_id: `${plan.runId}:1`, node_id: 'tests/util/test_unit_conversion.py::test_unit_conversion[AreaConverter]' };
+const caseIdentity = { case_id: `${plan.runId}:1`, node_id: 'tests/util/test_unit_conversion.py::test_get_unit_ratio[ApparentPowerConverter-mVA-VA-1000]' };
 const catalog: Call = { ...env, kind: 'call', case_id: null, node_id: null, seq: 0, phase: 'collection', op: 'units.catalog', args: {} };
-const first: Call = { ...env, ...caseIdentity, kind: 'call', seq: 1, phase: 'call', op: 'units.convert', args: { converter: 'AreaConverter', from: 'm²', to: 'km²', value: 1 } };
-const second: Call = { ...first, seq: 2, args: { ...first.args, value: 2 } };
-const replies: Reply[] = [
-  { ...env, kind: 'reply', case_id: null, seq: 0, result: { ok: { enums: {}, converters: {} } } },
-  { ...env, kind: 'reply', case_id: caseIdentity.case_id, seq: 1, result: { ok: 0.000001 } },
-  { ...env, kind: 'reply', case_id: caseIdentity.case_id, seq: 2, result: { ok: 0.000002 } },
+const first: Call = { ...env, ...caseIdentity, kind: 'call', seq: 1, phase: 'call', op: 'units.ratio', args: { converter: 'ApparentPowerConverter', from: 'mVA', to: 'VA' } };
+// The repeated call has the same operation and args. Its identity must not repeat.
+const calls = [catalog, first, { ...first, seq: 2 }];
+const results = [
+  '{ "ok": { "enums": {}, "converters": {} } }',
+  '{ "ok": 1.000e3 }',
+  '{ "ok": 1000.0 }',
 ];
+const requestLines = calls.map(call => JSON.stringify(call));
+const opaqueId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-type Disruption = { reply: Partial<Reply> } | { eof: 'pytest' | 'rust' };
+type Disruption = { reply: 'foreign' | 'replay' | 'extra-field' | 'invalid-result' } | { eof: 'pytest' | 'rust' };
 
 function harness(disruption?: Disruption) {
   const launches: string[] = [];
@@ -32,19 +35,33 @@ function harness(disruption?: Disruption) {
   const prompts: string[] = [];
   const requestSignal = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const replySignal = [Promise.withResolvers<void>(), Promise.withResolvers<void>(), Promise.withResolvers<void>()];
-  const raw = replies.map((reply, i) => JSON.stringify(
-    i === 1 && disruption && 'reply' in disruption ? { ...reply, ...disruption.reply } : reply,
-    null, 1,
-  ).replaceAll('\n', ''));
+  const raw: string[] = [];
   const eof = disruption && 'eof' in disruption ? disruption.eof : undefined;
-  const calls = [catalog, first, second];
+  const fault = disruption && 'reply' in disruption ? disruption.reply : undefined;
+  const pytestReply = (i: number, line: string) => {
+    const { case_id, seq } = calls[i];
+    return `${JSON.stringify({ ...env, kind: 'reply', case_id, seq }).slice(0, -1)},"result":${line}}`;
+  };
   const launch = (role: 'pytest' | 'rust', image: string): Lane => {
     launches.push(`${role} ${image}`);
     if (role === 'rust') return {
       lines: (async function* () {
-        for (const [i, line] of raw.entries()) {
+        for (const [i, result] of results.entries()) {
           await requestSignal[i].promise;
           if (eof === 'rust' && i === 2) return;
+          const outbound = JSON.parse(prompts[i]);
+          const endpointResult = i === 1 && fault === 'invalid-result' ? '{"ok":true}' : result;
+          // Speak the old envelope on the base so the red reaches the
+          // wire-byte assertion instead of stopping at an unrelated parse.
+          let line = pytestReply(i, endpointResult);
+          if (typeof outbound.request_id === 'string') {
+            let id = outbound.request_id;
+            if (i === 1 && fault === 'foreign') id = '00000000-0000-4000-8000-000000000099';
+            if (i === 1 && fault === 'replay') id = JSON.parse(prompts[0]).request_id;
+            const extra = i === 1 && fault === 'extra-field' ? `,"case_id":${JSON.stringify(caseIdentity.case_id)}` : '';
+            line = `{"request_id":${JSON.stringify(id)}${extra},"result":${endpointResult}}`;
+          }
+          raw.push(line);
           yield line;
         }
       })(),
@@ -57,15 +74,15 @@ function harness(disruption?: Disruption) {
     let received = 0;
     return {
       lines: (async function* () {
-        yield JSON.stringify(catalog);
+        yield requestLines[0];
         await replySignal[0].promise;
         yield JSON.stringify({ ...env, kind: 'inventory', cases: [caseIdentity] });
         yield JSON.stringify({ ...env, ...caseIdentity, kind: 'phase', phase: 'setup', outcome: 'passed', xfail: false });
         for (const [i, call] of calls.entries()) {
           if (i === 0) continue;
-          yield JSON.stringify(call);
+          yield requestLines[i];
           await replySignal[i].promise;
-          yield JSON.stringify({ ...call, kind: 'trace', result: replies[i].result });
+          yield `${JSON.stringify({ ...call, kind: 'trace' }).slice(0, -1)},"result":${results[i]}}`;
         }
         for (const phase of ['call', 'teardown']) {
           yield JSON.stringify({ ...env, ...caseIdentity, kind: 'phase', phase, outcome: 'passed', xfail: false });
@@ -83,29 +100,58 @@ function harness(disruption?: Disruption) {
   return { launch, launches, events, stopped, prompts, raw };
 }
 
-test('one process pair forwards all calls and records each unchanged reply before delivery', async () => {
+test('the actual Rust writes contain only the operation, arguments and a fresh opaque identity', async () => {
+  const acrossAttempts = new Set<string>();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const child = harness();
+    await relayStrictBatch(plan, child.launch, () => {});
+    expect(child.launches).toEqual([`pytest ${plan.pythonImage}`, `rust ${plan.rustImage}`]);
+    expect(child.prompts).toHaveLength(calls.length);
+    for (const [i, bytes] of child.prompts.entries()) {
+      const { op, args } = calls[i];
+      const prompt = JSON.parse(bytes);
+      expect(Object.keys(prompt).sort()).toEqual(['args', 'op', 'request_id']);
+      expect(prompt).toEqual({ op, args, request_id: expect.stringMatching(opaqueId) });
+      expect(bytes).not.toContain(caseIdentity.node_id);
+      expect(bytes).not.toContain(plan.runId);
+      expect(acrossAttempts.has(prompt.request_id)).toBe(false);
+      acrossAttempts.add(prompt.request_id);
+    }
+  }
+});
+
+test('trusted metadata and exact Rust result bytes are recorded before the same result reaches pytest', async () => {
   const child = harness();
   const completed = await relayStrictBatch(plan, child.launch, ({ replyLine }) => { child.events.push(`record ${replyLine}`); });
   expect(child.launches).toEqual([`pytest ${plan.pythonImage}`, `rust ${plan.rustImage}`]);
-  expect(child.prompts).toEqual([catalog, first, second].map(call => JSON.stringify(call)));
-  expect(child.events).toEqual(child.raw.flatMap(line => [`record ${line}`, `deliver ${line}`]));
-  expect(completed.exchanges).toEqual(child.raw.map((replyLine, i) => ({ requestLine: child.prompts[i], replyLine })));
+  expect(completed.exchanges.map(({ requestLine }) => requestLine)).toEqual(requestLines);
+  expect(child.events).toEqual(completed.exchanges.flatMap(({ replyLine }, i) => {
+    const { case_id, seq } = calls[i];
+    expect(JSON.parse(replyLine)).toEqual({ ...env, kind: 'reply', case_id, seq, result: JSON.parse(results[i]) });
+    expect(child.raw[i]).toContain(results[i]);
+    expect(replyLine).toContain(results[i]);
+    return [`record ${replyLine}`, `deliver ${replyLine}`];
+  }));
   expect(completed.observations.at(-1)).toEqual({ ...env, kind: 'end', status: 0, imports: [], errors: [] });
 });
 
-const wrongIdentity = [
-  { name: 'foreign run', reply: { run_id: 'foreign' }, reason: /foreign|run id/i },
-  { name: 'wrong case in the same run', reply: { case_id: `${plan.runId}:2` }, reason: /case|identity/i },
-  { name: 'wrong sequence in the same case', reply: { seq: 2 }, reason: /sequence|identity/i },
-];
-for (const { name, reply, reason } of wrongIdentity) {
+const wrongReply = [
+  { name: 'foreign request identity', reply: 'foreign', reason: /request.*identit|wrong.*reply/i },
+  { name: 'replayed catalog identity', reply: 'replay', reason: /request.*identit|wrong.*reply/i },
+  { name: 'forged case identity field', reply: 'extra-field', reason: /reply.*fields/i },
+  { name: 'malformed result', reply: 'invalid-result', reason: /numeric result/i },
+] as const;
+for (const { name, reply, reason } of wrongReply) {
   test(`a reply with a ${name} stops both processes without replay or a completed run`, async () => {
     const child = harness({ reply });
     await expect(relayStrictBatch(plan, child.launch, ({ replyLine }) => { child.events.push(`record ${replyLine}`); })).rejects.toThrow(reason);
     expect(child.stopped.sort()).toEqual(['pytest', 'rust']);
     expect(child.launches).toEqual([`pytest ${plan.pythonImage}`, `rust ${plan.rustImage}`]);
-    expect(child.prompts).toEqual([catalog, first].map(call => JSON.stringify(call)));
-    expect(child.events.filter(item => item.startsWith('deliver '))).toEqual([`deliver ${child.raw[0]}`]);
+    expect(child.prompts).toHaveLength(2);
+    expect(child.events).toHaveLength(2);
+    expect(child.events[0]).toStartWith('record ');
+    expect(child.events[1]).toStartWith('deliver ');
+    expect(child.events[1]).toContain(results[0]);
   });
 }
 
@@ -121,8 +167,9 @@ for (const { lane, reason, delivered } of incomplete) {
     await expect(relayStrictBatch(plan, child.launch, ({ replyLine }) => { child.events.push(`record ${replyLine}`); })).rejects.toThrow(reason);
     expect(child.stopped.sort()).toEqual(['pytest', 'rust']);
     expect(child.launches).toEqual([`pytest ${plan.pythonImage}`, `rust ${plan.rustImage}`]);
-    expect(child.prompts).toEqual([catalog, first, second].map(call => JSON.stringify(call)));
-    expect(child.events.filter(item => item.startsWith('deliver '))).toEqual(child.raw.slice(0, delivered).map(line => `deliver ${line}`));
+    expect(child.prompts).toHaveLength(calls.length);
+    expect(child.events.filter(item => item.startsWith('deliver ')).map(line => JSON.parse(line.slice('deliver '.length)).result))
+      .toEqual(results.slice(0, delivered).map(line => JSON.parse(line)));
   });
 }
 

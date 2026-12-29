@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { type ExactFloat, finiteFloat } from './exact-json';
 import { checkUnitMessage, finite, matchingReply, phases, readMessage, readUnitMessage, result, uuid } from './protocol';
 
 export type Phase = 'setup' | 'call' | 'teardown';
@@ -13,7 +14,7 @@ export type Invocation = {
   seq: number;
   phase: Phase;
   op: string;
-  args: Record<string, string | number | bigint | null>;
+  args: Record<string, string | number | bigint | ExactFloat | null>;
 };
 export type Call = Envelope & { kind: 'call' } & (
   | (Case & Invocation)
@@ -87,14 +88,17 @@ export function checkStock(approved: BatchEvidence['approved'], stock: BatchEvid
   assert.equal(stock.testSha256, approved.testSha256, 'Wrong test digest');
   assert.equal(sha256(stock.observationJsonl), approved.stockObservationSha256, 'Wrong reviewed stock trace digest');
   uuid(stock.runId);
-  const lines = stock.observationJsonl.split('\n');
-  assert.equal(lines.pop(), '', 'Missing terminal newline in stock JSONL');
-  const observations = lines.map((line) => {
-    const event = readUnitMessage(line, stock.runId);
-    assert(event.kind !== 'call' && event.kind !== 'reply', 'Unexpected stock wire record');
+  return account(approved, readObservations(stock.observationJsonl, stock.runId, 'stock'), stock.runId, stock.exitCode, false);
+}
+
+function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict') {
+  const lines = jsonl.split('\n');
+  assert.equal(lines.pop(), '', `Missing terminal newline in ${lane} JSONL`);
+  return lines.map((line) => {
+    const event = readUnitMessage(line, runId);
+    assert(event.kind !== 'call' && event.kind !== 'reply', `Unexpected ${lane} wire record`);
     return event;
   });
-  return account(approved, observations, stock.runId, stock.exitCode, false);
 }
 
 function account(approved: BatchEvidence['approved'], observations: readonly Observation[], runId: string, exitCode: number, mutant: boolean) {
@@ -163,6 +167,13 @@ function strictCalls(approved: BatchEvidence['approved'], run: StrictRun, mutant
     assert(event.kind !== 'call' && event.kind !== 'reply', 'Unexpected strict observation');
     return event;
   });
+  if (run.observationJsonl !== undefined) {
+    const captured = readObservations(run.observationJsonl, run.runId, 'strict');
+    assert.equal(observations.length, captured.length, 'Structured observation count differs from captured Python trace');
+    for (const [index, observed] of observations.entries()) {
+      assert.deepEqual(observed, captured[index], `Structured observation ${index + 1} differs from captured Python trace`);
+    }
+  }
   const traces = account(approved, observations, run.runId, run.exitCode, mutant);
   assert.equal(run.exchanges.length, traces.length + 1, 'Missing raw exchange or unexpected raw reply');
   const exchanges = run.exchanges.map(({ requestLine, replyLine }) => {
@@ -209,10 +220,15 @@ function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace
     assert('ok' in right, `Wrong stock result type: ${id}`);
     const limit = tolerance.get(id);
     if (limit) {
-      assert(finite(limit.relative) && limit.relative >= 0 && finite(limit.absolute) && limit.absolute >= 0 &&
-        finite(left.ok) && finite(right.ok), `Invalid finite-float tolerance or result type: ${id}`);
-      const threshold = Math.max(limit.absolute, limit.relative * Math.abs(left.ok));
-      assert(finite(threshold) && Math.abs(left.ok - right.ok) <= threshold,
+      const relative = finite(limit.relative) ? limit.relative : finiteFloat(limit.relative);
+      const absolute = finite(limit.absolute) ? limit.absolute : finiteFloat(limit.absolute);
+      const expected = finiteFloat(left.ok);
+      const actual = finiteFloat(right.ok);
+      assert(relative !== undefined && relative >= 0 && absolute !== undefined && absolute >= 0 &&
+        expected !== undefined && actual !== undefined, `Invalid finite-float tolerance or result type: ${id}`);
+      const threshold = Math.max(absolute, relative * Math.abs(expected));
+      const sameZeroSign = expected !== 0 || actual !== 0 || Object.is(expected, actual);
+      assert(finite(threshold) && sameZeroSign && Math.abs(expected - actual) <= threshold,
         `Stock result outside approved tolerance: ${id}`);
       tolerance.delete(id);
     } else {

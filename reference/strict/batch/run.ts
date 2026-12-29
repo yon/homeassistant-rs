@@ -6,7 +6,7 @@ import { parseArgs } from 'node:util';
 import pin from '../../manifest.json';
 import { launchContainers } from './container';
 import { type BatchEvidence, type Trace, checkSharedFault, checkStock, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
-import { stringifyExactJson, wireInteger } from './exact-json';
+import { finiteFloat, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
 import { type Mutation, buildPytest, buildRust, committedHead, committedTree, target, testDigest } from './images';
 import { checkUnitMessage, finite, object, readMessage, result, uuid } from './protocol';
 import { type RelayPlan, relayStrictBatch } from './relay';
@@ -53,7 +53,7 @@ function approveMutants(faults: readonly Fault[], stock: readonly Trace[]) {
     assert(trace?.phase === 'call', 'Mutant target must be an observed stock call');
     switch (fault.kind) {
       case 'arithmetic-factory':
-        assert(trace.op === 'units.factory' && 'ok' in trace.result && finite(trace.result.ok) && trace.args.from !== trace.args.to,
+        assert(trace.op === 'units.factory' && 'ok' in trace.result && finiteFloat(trace.result.ok) !== undefined && trace.args.from !== trace.args.to,
           'Shared mutant must target conversion arithmetic');
         break;
       case 'ratio':
@@ -109,7 +109,7 @@ export async function publishBatch(output: string, verify: () => Promise<unknown
 
 async function run({ candidate, stockTrace, upstream }: { candidate: string; stockTrace?: string; upstream?: string }) {
   const manifestBytes = readFileSync(join(import.meta.dir, 'unit-plan.json'));
-  const manifest = object(JSON.parse(manifestBytes.toString()), 'reviewed manifest') as unknown as Manifest;
+  const manifest = object(parseExactJson(manifestBytes.toString()), 'reviewed manifest') as unknown as Manifest;
   assert(Array.isArray(manifest.tolerance) && Array.isArray(manifest.faults), 'Incomplete reviewed batch manifest');
   const revision = committedHead(candidate);
   const scratch = mkdtempSync(join(tmpdir(), 'ha-strict-batch-'));

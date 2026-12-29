@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Observation, type StrictRun, sha256, verifyCleanBatch } from './evidence';
-import { readMessage } from './protocol';
+import { readMessage, readUnitMessage } from './protocol';
 import { type Lane, relayStrictBatch } from './relay';
 import { publishBatch } from './run';
 
@@ -30,7 +30,8 @@ const catalogReply = (id: string) => record(id, 'reply', { ...catalog, result: {
 
 function observations(id: string, input: bigint) {
   const phase = (name: string) => record(id, 'phase', { ...identity(id), phase: name, outcome: 'passed', xfail: false });
-  const trace = record(id, 'trace', { ...invocation(id), result: { ok: 17 } }).replace('"original-token"', input.toString());
+  const trace = record(id, 'trace', { ...invocation(id), result: { ok: 'output-token' } })
+    .replace('"original-token"', input.toString()).replace('"output-token"', '17.0');
   return [record(id, 'inventory', { cases: [identity(id)] }), phase('setup'), trace, phase('call'),
     phase('teardown'), record(id, 'end', { status: 0, imports: [], errors: [] })];
 }
@@ -46,25 +47,40 @@ function relay(output = success(runId)) {
   const rustWrites: string[] = [];
   const pythonWrites: string[] = [];
   const plan = { runId, revision, pythonImage: image, rustImage: image, rustInstance, timeoutMs: 1000 };
+  const rust = lane([], rustWrites);
+  rust.lines = (async function* () {
+    for (const [i, reply] of [catalogReply(runId), output].entries()) {
+      const { request_id } = JSON.parse(rustWrites[i]);
+      yield `{"request_id":${JSON.stringify(request_id)}${reply.slice(reply.indexOf(',"result":'))}`;
+    }
+  })();
   const run = relayStrictBatch(plan, role => role === 'rust'
-    ? lane([catalogReply(runId), output], rustWrites)
+    ? rust
     : lane([catalogCall(runId), inventory, expected, ...rest], pythonWrites), () => {});
   return { run, rustWrites, pythonWrites, expected };
+}
+
+function expectWideRustRequest(writes: string[]) {
+  expect(writes).toHaveLength(2);
+  const request = JSON.parse(writes[1]);
+  expect(Object.keys(request).sort()).toEqual(['args', 'op', 'request_id']);
+  expect(request.op).toBe('units.convert');
+  expect(writes[1]).toContain(`"value":${wide}}`);
 }
 
 test('a checked relay gives Rust the original unrelated wide integer and records it exactly', async () => {
   const { run, rustWrites, pythonWrites, expected } = relay();
   const receipt = await run;
-  expect(rustWrites).toEqual([catalogCall(runId), expected]);
+  expectWideRustRequest(rustWrites);
   expect(pythonWrites).toEqual([catalogReply(runId), success(runId)]);
   expect(receipt.exchanges[1].requestLine).toBe(expected);
   expect(receipt.observations.find(row => row.kind === 'trace')).toMatchObject({ args: { value: wide } });
 });
 
 test('a peer cannot present an out-of-range integer as a Rust result after checked dispatch', async () => {
-  const { run, rustWrites, pythonWrites, expected } = relay(success(runId, wide.toString()));
+  const { run, rustWrites, pythonWrites } = relay(success(runId, wide.toString()));
   await expect(run).rejects.toThrow(/unsupported.*integer|integer.*result/i);
-  expect(rustWrites).toEqual([catalogCall(runId), expected]);
+  expectWideRustRequest(rustWrites);
   expect(pythonWrites).toEqual([catalogReply(runId)]);
 });
 
@@ -79,8 +95,7 @@ function evidence(expected: bigint, observed: bigint, request: bigint, reply = s
   const recorded = observations(runId, observed).map(line => {
     // A finalized observation is already typed by the relay. Keep the original
     // token here so this control can test the judge in isolation.
-    const row = JSON.parse(line);
-    if (row.kind === 'trace') row.args.value = observed;
+    const row = readUnitMessage(line, runId);
     return row as Observation;
   });
   const run: StrictRun = { runId, revision, pythonImage: image, rustImage: image, rustInstance, exitCode: 0,

@@ -43,7 +43,7 @@
         "line": 1339
       },
       "changed": {
-        "ok": 500000
+        "ok": 500000.0
       },
       "mutation": {
         "path": "crates/ha-core/src/units/catalog.rs",
@@ -62,7 +62,7 @@
         "line": 1483
       },
       "changed": {
-        "ok": 0
+        "ok": 0.0
       },
       "mutation": {
         "path": "crates/ha-core/src/units/reading.rs",
@@ -81,7 +81,7 @@
         "line": 1321
       },
       "changed": {
-        "ok": 0
+        "ok": 0.0
       },
       "mutation": {
         "path": "crates/ha-core/src/units/reading.rs",
@@ -100,7 +100,7 @@
         "line": 1305
       },
       "changed": {
-        "ok": 5
+        "ok": 5.0
       },
       "mutation": {
         "path": "crates/ha-core/src/units/reading.rs",

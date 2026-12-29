@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Observation, type StrictRun, sha256, verifyCleanBatch } from './evidence';
+import { parseExactJson, stringifyExactJson } from './exact-json';
 import { readMessage } from './protocol';
 import { publishBatch } from './run';
 
@@ -99,6 +100,35 @@ test('publishing a receipt keeps the sign of an observed floating zero', async (
     expect(bytes).toContain('"ok":-0.0}');
     const { observations: [saved] } = JSON.parse(bytes);
     expect(Object.is(saved.result.ok, -0)).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('numeric types survive read and write inside nested receipts', () => {
+  // 1000.0 is the pinned ApparentPowerConverter ratio from mVA to VA.
+  // The remaining array entries isolate integer boundaries and float forms.
+  const source = '{"result":{"ok":[1000.0,1000,9007199254740993,9007199254740992.0,-0.0,0.0,0,2e0]}}';
+  const read = parseExactJson(source);
+  const written = stringifyExactJson(read);
+  const tokens: string[] = [];
+  JSON.parse(written, (_key: string, value: unknown, context?: { source?: string }) => {
+    if (typeof value === 'number' && context?.source) tokens.push(context.source);
+    return value;
+  });
+  expect(tokens.slice(0, -1)).toEqual(['1000.0', '1000', '9007199254740993', '9007199254740992.0', '-0.0', '0.0', '0']);
+  expect(tokens[7]).toMatch(/^(?:2\.0|2[eE]\+?0)$/);
+});
+
+test('a published observation keeps the whole float seen by Python as a JSON float', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'batch-integral-float-'));
+  try {
+    const file = join(dir, 'receipt.json');
+    const row = readMessage(observations(runId, '1000.0', '2.0')[2], runId);
+    await publishBatch(file, async () => ({ observations: [row] }));
+    const bytes = await Bun.file(file).text();
+    expect(bytes).toContain('"value":2.0}');
+    expect(bytes).toContain('"ok":1000.0}');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -16,53 +16,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ha-core/Cargo.toml crates/ha-core/Cargo.toml
 RUN mkdir crates/ha-core/src && touch crates/ha-core/src/lib.rs && mbx fetch --locked
 COPY crates/ha-core crates/ha-core
-# Only the process envelope is handled here. The reviewed adapter owns dispatch.
 COPY <<'RS' crates/ha-core/examples/unit_batch.rs
 #[path = "unit_batch/units.rs"]
 mod units;
-use serde::Deserialize;
-use serde_json::{json, value::RawValue};
-use std::io::{self, BufRead, Write};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    v: u8,
-    kind: String,
-    run_id: String,
-    case_id: Option<String>,
-    node_id: Option<String>,
-    seq: u32,
-    phase: String,
-    op: String,
-    args: Box<RawValue>,
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let run_id = std::env::args().nth(1).ok_or("missing run id")?;
-    let mut output = io::stdout().lock();
-    for line in io::stdin().lock().lines() {
-        let call: Call = serde_json::from_str(&line?)?;
-        let collection = call.op == "units.catalog";
-        if call.v != 1 || call.kind != "call" || call.run_id != run_id
-            || if collection {
-                call.case_id.is_some() || call.node_id.is_some()
-                    || call.seq != 0 || call.phase != "collection"
-            } else {
-                call.case_id.is_none() || call.node_id.is_none() || call.seq == 0
-                    || !matches!(call.phase.as_str(), "setup" | "call" | "teardown")
-            }
-        {
-            return Err("invalid call envelope".into());
-        }
-        let result = units::dispatch(&call.op, call.args.get());
-        writeln!(output, "{}", json!({
-            "v": 1, "kind": "reply", "run_id": run_id, "case_id": call.case_id,
-            "seq": call.seq, "result": result
-        }))?;
-        output.flush()?;
-    }
-    Ok(())
+    units::serve(std::io::stdin().lock(), std::io::stdout().lock())
 }
 RS
 RUN --network=none mbx build --frozen -p ha-core --features serde_json/raw_value --example unit_batch

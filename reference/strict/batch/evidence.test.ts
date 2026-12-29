@@ -4,6 +4,7 @@ import {
   type BatchEvidence, type Call, type Case, type End, type Exchange, type Invocation, type Observation,
   type Phase, type PhaseReport, type Reply, type Result, type Trace, checkSharedFault, verifyBatchEvidence, verifyCleanBatch,
 } from './evidence';
+import { readUnitMessage } from './protocol';
 
 const file = 'tests/util/test_unit_conversion.py';
 const catalogNode = `${file}::test_all_converters[AreaConverter]`;
@@ -332,4 +333,101 @@ test('a clean receipt cannot use the stock run identity even if all its records 
   const { approved, stock, clean } = fixture();
   const replay = { ...clean, ...wire(stock.runId, numeric(55.5555555)), runId: stock.runId };
   expect(() => verifyCleanBatch(approved, stock, replay)).toThrow(/reused run id/i);
+});
+
+// The frozen pinned AreaConverter same-unit trace returns integer 2. Edit
+// only the JSON token so JavaScript cannot erase the witness in the fixture.
+function tokenResult(lane: BatchEvidence['clean'], nodeId: string, token: string, present = true) {
+  const exchange = lane.exchanges.find(item => request(item).node_id === nodeId && request(item).seq === 1);
+  if (!exchange) throw new Error('Missing numeric exchange');
+  exchange.replyLine = JSON.stringify({ ...JSON.parse(exchange.replyLine), result: { ok: 'result-token' } })
+    .replace('"result-token"', token);
+  if (present) {
+    const recorded = trace(lane.observations, nodeId);
+    const line = JSON.stringify({ ...recorded, result: { ok: 'result-token' } }).replace('"result-token"', token);
+    const parsed = readUnitMessage(line, lane.runId);
+    if (parsed.kind !== 'trace') throw new Error('Expected a numeric trace');
+    recorded.result = parsed.result;
+  }
+}
+
+function stockToken(value: BatchEvidence, nodeId: string, token: string) {
+  const recorded = trace(stockObservations(value), nodeId);
+  const before = JSON.stringify(recorded);
+  const after = JSON.stringify({ ...recorded, result: { ok: 'result-token' } }).replace('"result-token"', token);
+  if (!value.stock.observationJsonl.includes(before)) throw new Error('Missing stock numeric trace');
+  value.stock.observationJsonl = value.stock.observationJsonl.replace(before, after);
+  value.approved.stockObservationSha256 = digest(value.stock.observationJsonl);
+}
+
+test('a whole-float raw reply cannot match an integer presented to the unchanged test', () => {
+  const { approved, stock, clean } = fixture();
+  tokenResult(clean, exactNode, '2.0', false);
+  expect(() => verifyCleanBatch(approved, stock, clean)).toThrow(/raw result differs from presented/i);
+});
+
+test('fault verification also rejects a raw reply with a different numeric kind from its trace', () => {
+  reject(({ fault }) => tokenResult(fault, exactNode, '2.0', false), /raw result differs from presented/i);
+});
+
+test('stock integer identity cannot be credited to a matching raw and presented float', () => {
+  const { approved, stock, clean } = fixture();
+  tokenResult(clean, exactNode, '2.0');
+  expect(() => verifyCleanBatch(approved, stock, clean)).toThrow(/exact stock result/i);
+});
+
+test('stock whole float cannot be credited to a matching raw and presented integer', () => {
+  const value = fixture();
+  stockToken(value, exactNode, '2.0');
+  expect(() => verifyCleanBatch(value.approved, value.stock, value.clean)).toThrow(/exact stock result/i);
+});
+
+test('an integer-to-float change to a peer result disqualifies the fault run', () => {
+  reject(({ fault }) => tokenResult(fault, exactNode, '2.0'), /fault altered peer result/i);
+});
+
+test('a fault must produce the numeric kind approved for the designated result', () => {
+  reject(({ fault }) => tokenResult(fault, numericNode, '56.0'), /wrong mutant result/i);
+});
+
+test('a reviewed float tolerance cannot authorize integer results', () => {
+  const { approved, stock, clean } = fixture();
+  approved.tolerance = [...approved.tolerance, { nodeId: exactNode, seq: 1, relative: 1, absolute: 1 }];
+  expect(() => verifyCleanBatch(approved, stock, clean)).toThrow(/finite-float tolerance or result type/i);
+});
+
+test('float spellings with equal values compare exactly, and a reviewed tolerance permits float drift', () => {
+  const value = fixture();
+  stockToken(value, exactNode, '2.0');
+  tokenResult(value.clean, exactNode, '2e0');
+  expect(() => verifyCleanBatch(value.approved, value.stock, value.clean)).not.toThrow();
+  value.approved.tolerance = [...value.approved.tolerance, { nodeId: exactNode, seq: 1, relative: 0, absolute: 0.01 }];
+  tokenResult(value.clean, exactNode, '2.001');
+  expect(() => verifyCleanBatch(value.approved, value.stock, value.clean)).not.toThrow();
+});
+
+test('a raw request cannot change the presented argument from an integer to a float', () => {
+  const { approved, stock, clean } = fixture();
+  const exchange = clean.exchanges.find(item => request(item).node_id === exactNode);
+  if (!exchange) throw new Error('Missing same-unit exchange');
+  expect(exchange.requestLine).toContain('"value":2}');
+  exchange.requestLine = exchange.requestLine.replace('"value":2}', '"value":2.0}');
+  expect(() => verifyCleanBatch(approved, stock, clean)).toThrow(/raw request does not match.*arguments/i);
+});
+
+test('structured observations cannot hide a different numeric kind in the captured Python trace', () => {
+  const { approved, stock, clean } = fixture();
+  const recorded = trace(clean.observations, exactNode);
+  const actual = JSON.stringify({ ...recorded, result: { ok: 'result-token' } }).replace('"result-token"', '2.0');
+  clean.observationJsonl = jsonl(clean.observations).replace(JSON.stringify(recorded), actual);
+  expect(() => verifyCleanBatch(approved, stock, clean)).toThrow(/observation.*captured Python trace/i);
+});
+
+test('exact stock comparison distinguishes negative floating zero from positive floating zero', () => {
+  const value = fixture();
+  stockToken(value, exactNode, '-0.0');
+  tokenResult(value.clean, exactNode, '-0.0');
+  expect(() => verifyCleanBatch(value.approved, value.stock, value.clean)).not.toThrow();
+  tokenResult(value.clean, exactNode, '0.0');
+  expect(() => verifyCleanBatch(value.approved, value.stock, value.clean)).toThrow(/exact stock result/i);
 });

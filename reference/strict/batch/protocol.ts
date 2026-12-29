@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import type { Call, Observation, Reply, Result } from './evidence';
-import { parseExactJson, wireInteger } from './exact-json';
+import { finiteWireNumber, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
 
 export type RecordValue = Record<string, unknown>;
 export const phases = ['setup', 'call', 'teardown'] as const;
@@ -42,7 +42,7 @@ function invocation(value: RecordValue, checkedUnitInput: boolean) {
   assert(text(args.converter), 'Invalid converter');
   for (const label of [args.from, args.to]) assert(label === null || typeof label === 'string', 'Invalid unit input');
   if (value.op !== 'units.ratio') {
-    assert(args.value === null || typeof args.value === 'string' || finite(args.value) || wireInteger(args.value) ||
+    assert(args.value === null || typeof args.value === 'string' || finiteWireNumber(args.value) || wireInteger(args.value) ||
       (checkedUnitInput && typeof args.value === 'bigint'), 'Invalid reading input');
   }
 }
@@ -63,12 +63,11 @@ export function result(value: unknown, catalog = false): Result {
         assert(Array.isArray(converter.valid_units) && converter.valid_units.every(unit => unit === null || typeof unit === 'string'),
           'Invalid catalog unit');
       }
-    } else if (parsed.ok !== null && typeof parsed.ok === 'object') {
+    } else if (parsed.ok !== null && !finiteWireNumber(parsed.ok) && !wireInteger(parsed.ok)) {
+      assert(typeof parsed.ok === 'object', 'Invalid numeric result type or unsupported integer result');
       const marker = object(parsed.ok, 'nonfinite marker');
       shape(marker, '$float', 'nonfinite marker');
       assert(['NaN', 'Infinity', '-Infinity'].some(name => name === marker.$float), 'Invalid nonfinite marker');
-    } else {
-      assert(parsed.ok === null || finite(parsed.ok) || wireInteger(parsed.ok), 'Invalid numeric result type or unsupported integer result');
     }
   } else {
     assert(!catalog, 'Missing successful catalog reply');
@@ -158,4 +157,21 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false)
 export function matchingReply(call: Call, reply: Reply) {
   assert.equal(reply.case_id, call.case_id, 'Wrong reply case identity');
   assert.equal(reply.seq, call.seq, 'Wrong reply sequence');
+}
+
+export function rustRequest(call: Call, requestId: string): string {
+  const { op, args } = call;
+  return stringifyExactJson({ request_id: requestId, op, args }, new Set([args]));
+}
+
+export function bindRustReply(line: string, requestId: string, call: Call): string {
+  // The endpoint writes a fixed header followed by one JSON value. Parse that
+  // value on its own to reject trailing fields and keep its original bytes.
+  const header = /^\{"request_id":"([0-9a-f-]+)","result":/u.exec(line);
+  assert(header && line.endsWith('}'), 'Invalid Rust reply fields');
+  assert.equal(header[1], requestId, 'Wrong Rust reply request identity');
+  const rawResult = line.slice(header[0].length, -1);
+  result(parseExactJson(rawResult), call.op === 'units.catalog');
+  const { v, run_id, case_id, seq } = call;
+  return `${JSON.stringify({ v, run_id, kind: 'reply', case_id, seq }).slice(0, -1)},"result":${rawResult}}`;
 }

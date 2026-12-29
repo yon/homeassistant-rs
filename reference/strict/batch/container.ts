@@ -47,7 +47,7 @@ async function* lines(stream: Readable) {
 export function launchContainers(plan: RelayPlan, control?: 'caught-core'): Launch {
   return (role, image) => {
     const name = role === 'pytest' ? `batch-pytest-${plan.runId}` : `batch-rust-${plan.rustInstance}`;
-    const args = role === 'pytest' ? ['--lane', 'strict', '--run-id', plan.runId, '--root', '/case', '--', target] : [plan.runId];
+    const args = role === 'pytest' ? ['--lane', 'strict', '--run-id', plan.runId, '--root', '/case', '--', target] : [];
     const entry = role === 'pytest' && control === 'caught-core'
       ? ['--entrypoint', '/env/bin/python', image, '-IB', '-c', caughtCoreImport] : [image];
     const child = spawn('docker', [...isolated, '--name', name, '-i', ...entry, ...args], { stdio: ['pipe', 'pipe', 'inherit'] });

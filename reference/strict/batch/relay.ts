@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
+import { randomUUID } from 'node:crypto';
 import type { Exchange, Observation, StrictRun } from './evidence';
-import { matchingReply, readMessage, readUnitMessage } from './protocol';
+import { bindRustReply, readUnitMessage, rustRequest } from './protocol';
 
 export type RelayPlan = Pick<StrictRun, 'runId' | 'revision' | 'pythonImage' | 'rustImage' | 'rustInstance'> & { timeoutMs: number };
 export type Lane = {
@@ -61,14 +62,12 @@ async function drive(plan: RelayPlan, pytest: Lane, rust: Lane, record: (exchang
       } else {
         assert(inventoried, 'Case request before pytest inventory');
       }
-      await rust.write(line);
+      const requestId = randomUUID();
+      await rust.write(rustRequest(message, requestId));
       const response = await replies.next();
       signal.throwIfAborted();
       assert(!response.done, 'Rust EOF: missing requested reply');
-      const replyLine = response.value;
-      const reply = readMessage(replyLine, plan.runId);
-      assert(reply.kind === 'reply', 'Unexpected non-reply from Rust');
-      matchingReply(message, reply);
+      const replyLine = bindRustReply(response.value, requestId, message);
       const captured = { requestLine: line, replyLine };
       record(captured);
       exchanges.push(captured);

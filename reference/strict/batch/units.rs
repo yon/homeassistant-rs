@@ -1,6 +1,7 @@
 //! Trusted unit operation boundary for the batch endpoint.
 
 use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
 
 use ha_core::units::{
     enum_catalog, Conversion, ConversionError, ConvertedReading, Reading, UnitFamily,
@@ -75,6 +76,37 @@ pub struct UnitError {
 pub enum UnitResult {
     Ok(Value),
     Error(UnitError),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireCall {
+    request_id: String,
+    op: String,
+    args: Box<RawValue>,
+}
+
+#[derive(Serialize)]
+struct WireReply<'a> {
+    // Keep this header before the result so the relay can copy result bytes.
+    request_id: &'a str,
+    result: UnitResult,
+}
+
+pub fn serve(
+    input: impl BufRead,
+    mut output: impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    for line in input.lines() {
+        let call: WireCall = serde_json::from_str(&line?)?;
+        let reply = WireReply {
+            request_id: &call.request_id,
+            result: dispatch(&call.op, call.args.get()),
+        };
+        writeln!(output, "{}", serde_json::to_string(&reply)?)?;
+        output.flush()?;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
