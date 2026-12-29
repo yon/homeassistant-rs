@@ -4,6 +4,7 @@ FROM buildpack-deps:bookworm-scm@sha256:f72a59dae9cb6862c944362ab93ec2d99cda8d2b
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 COPY --from=uv /uv /usr/local/bin/uv
 COPY --chmod=0555 check.ts manifest.json requirements.lock /checker/
+COPY --chmod=0444 strict/properties.ts /checker/strict/
 USER 65534:65534
 WORKDIR /tmp
 # Only the two result files cross the boundary. Keep diagnostic output on stderr.

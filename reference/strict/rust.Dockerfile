@@ -16,7 +16,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ha-core/Cargo.toml crates/ha-core/Cargo.toml
 RUN mkdir crates/ha-core/src && touch crates/ha-core/src/lib.rs && mbx fetch --locked
 COPY crates/ha-core crates/ha-core
-RUN --network=none mbx build --frozen -p ha-core --example state_dict
+RUN --network=none mbx build --frozen -p ha-core --example state_dict --example state_property
 # Tests execute candidate code. Only the immutable pre-test stage supplies the binary.
 FROM build AS tests
 ARG MUTANT=0
@@ -26,5 +26,6 @@ RUN --network=none printf invalid > /build/target/debug/examples/state_dict && t
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=tests /adapter-tests-ok /adapter-tests-ok
 COPY --from=build /build/target/debug/examples/state_dict /state_dict
+COPY --from=build /build/target/debug/examples/state_property /state_property
 USER 65534:65534
 ENTRYPOINT ["/state_dict"]

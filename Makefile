@@ -260,13 +260,13 @@ $(VENV_STAMP):
 ##@ Stock Home Assistant
 
 .PHONY: reference-check
-reference-check: ## Verify the pinned stock HA assertion in a temporary environment
+reference-check: ## Verify the pinned stock HA tests in a temporary environment
 	rm -f reference-result.json
 	bun test reference/check.test.ts reference/strict/judge.test.ts reference/strict/policy.test.ts
 	bun reference/check.ts
 
 .PHONY: reference-strict
-reference-strict: ## Run one unchanged HA assertion against an isolated Rust commit (CANDIDATE=checkout)
+reference-strict: ## Run unchanged HA tests against an isolated Rust commit (CANDIDATE=checkout)
 	rm -f strict-result.json
 	$(MAKE) reference-check
 	bun reference/strict/run.ts "$(or $(CANDIDATE),.)"

@@ -16,9 +16,7 @@ Start with a light and an independent simulator. The first proof is small enough
 
 ## First demonstration
 
-Start the [thin process binding](https://github.com/yon/homeassistant-rs/issues/78) and [test inventory](https://github.com/yon/homeassistant-rs/issues/74) in parallel now. The binding calls Rust from the pinned Python runtime without Python Core. Map behavior to unchanged tests in the [inventory](../reference/inventory.md). Verify that the task, test source and [stock HA](../reference/README.md) all use the same stable commit before validating each case.
-
-Next, establish the [independent checker](https://github.com/yon/homeassistant-rs/issues/76). Use it for the [first strict case](https://github.com/yon/homeassistant-rs/issues/77): run the unchanged state dictionary test with Rust supplying the answer. Breaking Rust serialization must fail the dictionary assertion.
+The [independent checker](../reference/README.md) runs the State dictionary test and [State properties](https://github.com/yon/homeassistant-rs/issues/113). Extend the [inventory](../reference/inventory.md) one behavior at a time. Run the complete group on stock HA. Land missing Rust behavior separately. Require the same unchanged assertions to pass against Rust and fail at the intended lines when Rust returns wrong answers. Keep earlier cases required.
 
 The [production server check](https://github.com/yon/homeassistant-rs/issues/75) is independent of strict pytest. For [native light control](https://github.com/yon/homeassistant-rs/issues/73), verify the shipping binary without Python Core. Send an authorized command through the API. Have the simulator withhold its report, then send it. Check what the client sees at each step. A denied call must send no command.
 

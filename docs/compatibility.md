@@ -27,7 +27,7 @@ The [capability map](architecture/capabilities.md) uses **stable**: [HA Core 202
 
 Before promoting a final release, review stock differences, security changes, permissions, migrations and test coverage. Update Core, Python, frontend, dependencies, fixtures and source links together in a reviewed change. Rerun affected Rust cases against the updated tests and any targeted stock observations. Keep prior evidence tied to its original pin. Never generate expectations from Rust.
 
-Run `make reference-check` to [verify the reviewed inputs](../reference/README.md) and execute the unchanged state dictionary test. The result describes stock HA only.
+Run `make reference-check` to [verify the reviewed inputs](../reference/README.md) and execute the unchanged State dictionary and property tests. The result describes stock HA only. Use `make reference-strict` for the same [named cases](../reference/inventory.md) against isolated Rust.
 
 ### What changed in 2026.12.4
 

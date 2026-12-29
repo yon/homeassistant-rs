@@ -85,7 +85,29 @@ for (const name of ['strict-result.json', 'reference-result.json']) {
 const attempt = (run: string, imports: string[] = [], artifact = 'build') => ({
   run, imports, instance:run, request:receipt.request, receipt: {...receipt, run, artifact, instance:run},
 });
+import { properties } from './properties';
+import { digest } from './judge';
+
+// Synthetic receipts follow the existing paired dictionary report. Inputs and
+// assertions are those in the pinned State property tests.
+const propertyRuns = properties.map(({id}) => ({good:id, broken:id+'-broken'}));
+const results = properties.map(({id,operation,request,expected,line}, index) => {
+  function sample(broken: boolean) {
+    const run = propertyRuns[index][broken ? 'broken':'good'];
+    const value = broken ? 'broken' : expected;
+    const hash = digest(JSON.stringify(request));
+    return {run, instance:run, request:hash, ids:[id], imports:[], python:pin.python,
+      phases:['setup','call','teardown'].map(p => [id,p,broken && p==='call'?'failed':'passed',false]),
+      status:broken ? 1 : 0, failure:broken ? ['AssertionError',id.split('::')[1],line] : null,
+      raw:value, presented:value,
+      receipt:{...receipt, run, instance:run, request:hash, operation, artifact:broken?'mutant':'build'}};
+  }
+  return {id, good:sample(false), broken:sample(true)};
+});
+const first = results[0];
+const changed = (good: object) => results.with(0, {...first, good:{...first.good, ...good}});
 const report = {
+  propertyRuns, properties:results,
   runs: {dependency:'dependency', noBinding:'noBinding', missing:'missing', good:'good',
     broken:'broken', repaired:'repaired', caught:'caught'},
   mutant: 'mutant',
@@ -95,6 +117,26 @@ const report = {
 };
 
 for (const [reason, change, error] of [
+  ['missing property', {properties:results.slice(1)}, 'inventory'],
+  ['replaced property', {properties:results.with(0,results[1])}, 'inventory'],
+  ['repaired property', {properties:changed({raw:'wrong'})}, 'Rust output'],
+  ['altered assertion input', {properties:changed({presented:'wrong'})}, 'Adapter changed'],
+  ['wrong property request', {properties:changed({request:'other',
+    receipt:{...first.good.receipt,request:'other'}})}, 'Foreign request'],
+  ['replacement property run', {properties:changed({run:'foreign',instance:'replacement',
+    receipt:{...first.good.receipt,run:'foreign',instance:'replacement'}})}, 'Foreign run'],
+  ['skipped property', {properties:changed({phases:first.good.phases.with(1,[first.id,'call','skipped',false])})}, 'outcome'],
+  ['unbroken mutant', {properties:results.with(0,{...first, broken:{...first.broken,
+    raw:first.good.raw, presented:first.good.raw}})}, 'Mutation'],
+  ['cross-case receipt', {properties:changed({receipt:results[1].good.receipt})}, 'Foreign receipt'],
+  ['caught import in property', {properties:changed({imports:['homeassistant']})}, 'Unexpected imports'],
+  ['same run as dictionary', {properties:changed({run:'good'})}, 'Duplicate run'],
+  ['reused property process', {properties:changed({instance:'good',
+    receipt:{...first.good.receipt,instance:'good'}})}, 'Duplicate process'],
+  ['missing property process', {properties:changed({instance:undefined,
+    receipt:{...first.good.receipt,instance:undefined}})}, 'Missing process'],
+  ['wrong assertion line', {properties:results.with(0,{...first, broken:{...first.broken,
+    failure:['AssertionError','test_state_domain',5]}})}, 'Wrong failure'],
   ['reused control ID', {broken: attempt('good')}, 'Duplicate run'],
   ['absent run ID', {missing: {...report.missing, run:undefined}}, 'Missing run'],
   ['omitted control', {noBinding:undefined}, 'Missing run'],
@@ -118,7 +160,7 @@ for (const [reason, change, error] of [
     requireReports(dir);
   }
   try {
-    writeFileSync(join(dir, 'reference-result.json'), '{}');
+    writeFileSync(join(dir, 'reference-result.json'), JSON.stringify({properties:properties.map(p => p.id)}));
     verify(report);
     expect(() => verify({...report, ...change})).toThrow(error);
   } finally { rmSync(dir, {recursive:true, force:true}); }

@@ -43,7 +43,7 @@ test('successive checks cannot share scratch files or write the checker or earli
       await Bun.write('reference-candidate.json', JSON.stringify({ observation, lockSha256 }));
       await Bun.write('reference-candidate.lock', Bun.argv[3].startsWith('3') ? 'wrong' : Bun.argv[3]);
     `);
-    for (const file of ['manifest.json', 'requirements.lock']) await Bun.write(join(dir, file), '{}');
+    for (const file of ['manifest.json', 'requirements.lock', 'strict/properties.ts']) await Bun.write(join(dir, file), '{}');
     const image = buildImage(dir);
     for (const commit of ['1'.repeat(40), '2'.repeat(40)]) {
       const output = probe(image, commit, 30_000);

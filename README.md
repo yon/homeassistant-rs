@@ -10,7 +10,7 @@ Run an existing home locally, manage it through APIs and MCP, and keep the offic
 - [Delivery roadmap](docs/roadmap.md) and [GitHub milestones](https://github.com/yon/homeassistant-rs/milestones)
 - [What a compatibility result proves](docs/compatibility.md) and [contributor instructions](AGENTS.md)
 
-Use the [unchanged tests from the pinned HA release](reference/inventory.md) as the primary specification. `make reference-check` validates the state dictionary test on [stock HA](reference/README.md). The first end-to-end demo still needs an independent simulator to show that the light received the command and reported its state.
+Use the [unchanged tests from the pinned HA release](reference/inventory.md) as the primary specification. `make reference-strict` runs the State dictionary and property tests on [stock HA and isolated Rust](reference/README.md). The first end-to-end demo still needs an independent simulator to show that the light received the command and reported its state.
 
 ## Share Rust builds across worktrees
 

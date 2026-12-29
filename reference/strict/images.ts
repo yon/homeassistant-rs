@@ -48,20 +48,29 @@ export function rustImage(dir: string, repo: string, revision: string, mutate: b
   const files = git('ls-tree', '-rz', '--name-only', revision, '--', `${root}/src`, `${root}/examples/state_dict.rs`, `${root}/Cargo.toml`);
   const adapter = 'crates/ha-core/examples/state_dict.rs';
   const trusted = checkedAdapter(git('show', `${revision}:${adapter}`));
-  let mutated = false;
+  let mutations = 0;
   for (const path of files.split('\0').filter(Boolean)) {
     assert.match(path, /^crates\/ha-core\/(Cargo\.toml|(?:src|examples)\/[\w/]+\.rs)$/);
     let text = path === adapter ? trusted : git('show', `${revision}:${path}`);
     if (path.endsWith('Cargo.toml')) assert.equal(text, read(`../../${path}`));
-    if (mutate && path.endsWith('/src/state.rs')) {
-      const field = '"last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),';
-      assert.equal(text.split(field).length, 2, 'Update the reviewed mutation');
-      text = text.replace(field, '');
-      mutated = true;
+    function replaceOnce(before: string, after: string) {
+      assert.equal(text.split(before).length, 2, `Update the reviewed mutation: ${before}`);
+      text = text.replace(before, after);
+      mutations++;
+    }
+    if (mutate && path === `${root}/src/state.rs`) {
+      replaceOnce('"last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),', '');
+      replaceOnce('Cow::Borrowed(name)', 'Cow::Borrowed("broken")');
+      replaceOnce(`Cow::Owned(self.entity_id.object_id().replace('_', " "))`, 'Cow::Borrowed("broken")');
+    }
+    if (mutate && path === `${root}/src/entity_id.rs`) {
+      replaceOnce('        &self.domain\n', '        "broken"\n');
+      replaceOnce('        &self.object_id\n', '        "broken"\n');
     }
     mkdirSync(join(dir, path, '..'), {recursive:true});
     writeFileSync(join(dir, path), text);
   }
-  assert.equal(mutated, mutate);
+  assert.equal(mutations, mutate ? 5 : 0);
+  writeFileSync(join(dir,root,'examples/state_property.rs'), read('state_property.rs'));
   return build(dir, 'rust', mutate);
 }
