@@ -34,7 +34,29 @@ jobs:
           judge=reviewed
           if [[ $(git -C candidate rev-parse HEAD:reference) != $(git -C reviewed rev-parse HEAD:reference) ]]; then
             # A checker change must prove itself against unchanged, reviewed code.
-            test "$(git -C candidate rev-parse HEAD:crates/ha-core)" = "$(git -C reviewed rev-parse HEAD:crates/ha-core)"
+            # Only the trusted adapter blob may differ. Keep its file mode and
+            # every other tree entry, including other examples, in the comparison.
+            protected_core() {
+              local repo=$1 core examples entry adapter
+              core=$(git -C "$repo" ls-tree HEAD:crates/ha-core) || return 1
+              examples=$(git -C "$repo" ls-tree HEAD:crates/ha-core/examples) || return 1
+              adapter=$(git -C "$repo" ls-tree HEAD -- crates/ha-core/examples/state_dict.rs) || return 1
+              case "$adapter" in
+                "100644 blob "*$'\tcrates/ha-core/examples/state_dict.rs'|"100755 blob "*$'\tcrates/ha-core/examples/state_dict.rs') ;;
+                *) return 1 ;;
+              esac
+              printf 'adapter mode %s\n' "${adapter%% *}"
+              while IFS= read -r entry; do
+                if [[ ${entry#*$'\t'} != examples ]]; then printf '%s\n' "$entry"; fi
+              done <<< "$core"
+              printf 'examples\n'
+              while IFS= read -r entry; do
+                if [[ ${entry#*$'\t'} != state_dict.rs ]]; then printf '%s\n' "$entry"; fi
+              done <<< "$examples"
+            }
+            reviewed_core=$(protected_core reviewed)
+            candidate_core=$(protected_core candidate)
+            test "$candidate_core" = "$reviewed_core"
             test "$(git -C candidate rev-parse HEAD:Cargo.toml)" = "$(git -C reviewed rev-parse HEAD:Cargo.toml)"
             judge=candidate
           fi

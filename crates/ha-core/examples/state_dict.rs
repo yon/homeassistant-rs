@@ -22,7 +22,7 @@ struct Input(
     String,
 );
 
-fn timestamp(parts: Timestamp) -> Result<DateTime<Utc>, &'static str> {
+fn timestamp<T: From<DateTime<Utc>>>(parts: Timestamp) -> Result<T, &'static str> {
     let (year, month, day, hour, minute, second, micros) = parts;
     // Chrono also accepts extended years and leap seconds, unlike HA's datetime.
     if !(1..=9999).contains(&year) || micros >= 1_000_000 {
@@ -30,7 +30,7 @@ fn timestamp(parts: Timestamp) -> Result<DateTime<Utc>, &'static str> {
     }
     NaiveDate::from_ymd_opt(year, month, day)
         .and_then(|date| date.and_hms_micro_opt(hour, minute, second, micros))
-        .map(|time| time.and_utc())
+        .map(|time| T::from(time.and_utc()))
         .ok_or("invalid date or time")
 }
 
@@ -43,7 +43,7 @@ fn read_state(input: impl Read) -> Result<State, Box<dyn Error>> {
         attributes,
         last_changed: timestamp(changed)?,
         last_updated: timestamp(updated)?,
-        last_reported: Some(timestamp(reported)?),
+        last_reported: timestamp(reported)?,
         context: Context::with_id(context_id),
     })
 }

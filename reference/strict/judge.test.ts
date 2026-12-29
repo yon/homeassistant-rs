@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { execFileSync, spawnSync } from 'node:child_process';
+
 import { checkCases, checkEvidence, extract } from './judge';
 import pin from '../manifest.json';
 
@@ -60,7 +62,7 @@ test('reject a changed upstream file before exporting an assertion', () => {
   expect(() => extract(`def ${pin.test.split('::')[1]}(): pass`)).toThrow(/source digest/);
 });
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkedAdapter } from './images';
@@ -199,3 +201,71 @@ test('an internally consistent replacement artifact cannot override the checker 
     expect(() => requireReports(dir, artifacts)).toThrow('Foreign artifact manifest');
   } finally { rmSync(dir, {recursive:true, force:true}); }
 });
+
+// The stub replaces only Docker. Git input, adapter trust and the staged Rust
+// source exercise the real image preparation path; no fake result is published.
+const legacyReport = '            "last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),';
+const requiredReport = '            "last_reported": isoformat(self.last_reported),';
+const kept = '            "last_updated": isoformat(self.last_updated),';
+function dictionaryBuild(entries: string[], changeAdapter = false) {
+  const dir = mkdtempSync(join(tmpdir(), 'strict-dictionary-'));
+  try {
+    const root = join(import.meta.dir, '../..');
+    const staged = join(dir, 'context');
+    const core = 'crates/ha-core';
+    const state = `${core}/src/state.rs`;
+    mkdirSync(join(dir, core, 'src'), {recursive: true});
+    mkdirSync(join(dir, core, 'examples'));
+    const adapterPath = `${core}/examples/state_dict.rs`;
+    for (const path of ['Cargo.toml', `${core}/Cargo.toml`, adapterPath]) {
+      const bytes = readFileSync(join(root, path), 'utf8');
+      writeFileSync(join(dir, path), changeAdapter && path === adapterPath ? `${bytes}\n` : bytes);
+    }
+    writeFileSync(join(dir, state), [kept, ...entries].join('\n') + '\n');
+    const git = (...args: string[]) => execFileSync('git', args, {cwd: dir});
+    git('init', '-q');
+    git('add', '.');
+    const tree = git('write-tree').toString().trim();
+    writeFileSync(join(dir, 'docker'), `#!/bin/sh\nset -eu\n[ "$1:$2:$3:$4" = 'build:--build-arg:MUTANT=1:--iidfile' ]\nprintf '%s\\n' '${image(1)}' > "$5"\n`, {mode: 0o755});
+    const run = spawnSync(process.execPath, ['-e',
+      `import { rustImage } from './reference/strict/images'; rustImage(${JSON.stringify(staged)}, ${JSON.stringify(dir)}, ${JSON.stringify(tree)}, 'dictionary');`,
+    ], {cwd: root, env: {...process.env, PATH: `${dir}:${process.env.PATH}`}, encoding: 'utf8'});
+    const output = join(staged, state);
+    return {status: run.status, error: run.stderr,
+      output: existsSync(output) ? readFileSync(output, 'utf8') : null,
+      built: existsSync(`${staged}.id`)};
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+test('reject a candidate adapter with different bytes before building an image', () => {
+  const result = dictionaryBuild([legacyReport], true);
+  expect(result.error).toContain('Candidate changed the trusted State adapter');
+  expect(result.status).toBe(1);
+  expect(result.built).toBe(false);
+});
+
+for (const [spelling, line] of [['optional', legacyReport], ['required', requiredReport]] as const) {
+  test(`remove only the dictionary report entry with the ${spelling} timestamp`, () => {
+    const result = dictionaryBuild([line]);
+    expect(result.error).toBe('');
+    expect(result.status).toBe(0);
+    expect(result.output?.split('\n').filter(row => row.trim())).toEqual([kept]);
+  });
+}
+
+for (const [description, entries] of [
+  ['no reviewed report entry', [requiredReport.replace('isoformat', 'other_formatter')]],
+  ['a report entry present only in a comment', [legacyReport.replace('"last_reported"', '// "last_reported"')]],
+  ['a repeated optional report entry', [legacyReport, legacyReport]],
+  ['a repeated required report entry', [requiredReport, requiredReport]],
+  ['both reviewed report entries', [legacyReport, requiredReport]],
+] as const) {
+  test(`refuse a dictionary fault with ${description}`, () => {
+    const result = dictionaryBuild([...entries]);
+    expect(result.error).toMatch(/Update the reviewed mutation/);
+    expect(result.status).toBe(1);
+    expect(result.output).toBeNull();
+  });
+}
