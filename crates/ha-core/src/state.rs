@@ -24,8 +24,10 @@ pub enum StateFromDictError {
 /// Represents the state of an entity at a point in time
 ///
 /// State includes the entity's current value (as a string), any associated
-/// attributes, and timestamps for when the state was last changed and updated.
+/// attributes, and timestamps for when the state was last changed, updated,
+/// and reported.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "StateRecord")]
 pub struct State {
     /// The entity this state belongs to
     pub entity_id: EntityId,
@@ -44,11 +46,49 @@ pub struct State {
     pub last_updated: DateTime<Utc>,
 
     /// When the state was last reported by the integration
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_reported: Option<DateTime<Utc>>,
+    ///
+    /// A materialized state's report time cannot be cleared.
+    ///
+    /// ```compile_fail
+    /// use ha_core::State;
+    ///
+    /// fn clear_report_time(state: &mut State) {
+    ///     state.last_reported = None;
+    /// }
+    /// ```
+    pub last_reported: DateTime<Utc>,
 
     /// Context of the change that created this state
     pub context: Context,
+}
+
+// Legacy serde input can omit the report time. Resolve it before creating a State.
+#[derive(Deserialize)]
+#[serde(rename = "State")]
+struct StateRecord {
+    entity_id: EntityId,
+    state: String,
+    #[serde(default)]
+    attributes: HashMap<String, serde_json::Value>,
+    last_changed: DateTime<Utc>,
+    last_updated: DateTime<Utc>,
+    #[serde(default)]
+    last_reported: Option<DateTime<Utc>>,
+    context: Context,
+}
+
+impl From<StateRecord> for State {
+    fn from(record: StateRecord) -> Self {
+        Self {
+            entity_id: record.entity_id,
+            state: record.state,
+            attributes: record.attributes,
+            last_changed: record.last_changed,
+            last_updated: record.last_updated,
+            last_reported: record.last_reported.unwrap_or(record.last_updated),
+            context: record.context,
+        }
+    }
 }
 
 impl State {
@@ -140,7 +180,7 @@ impl State {
             attributes,
             last_changed,
             last_updated,
-            last_reported: Some(last_reported),
+            last_reported,
             context,
         }))
     }
@@ -166,7 +206,7 @@ impl State {
             "attributes": self.attributes,
             "last_changed": isoformat(self.last_changed),
             "last_updated": isoformat(self.last_updated),
-            "last_reported": isoformat(self.last_reported.unwrap_or(self.last_updated)),
+            "last_reported": isoformat(self.last_reported),
             "context": {
                 "id": self.context.id,
                 "parent_id": self.context.parent_id,
@@ -189,7 +229,7 @@ impl State {
             attributes,
             last_changed: now,
             last_updated: now,
-            last_reported: Some(now),
+            last_reported: now,
             context,
         }
     }
@@ -215,7 +255,7 @@ impl State {
                 self.last_changed
             },
             last_updated: now,
-            last_reported: Some(now),
+            last_reported: now,
             context,
         }
     }
@@ -274,7 +314,7 @@ mod tests {
             attributes: HashMap::from([("pig".into(), json!("dog"))]),
             last_changed: time,
             last_updated: time,
-            last_reported: Some(time),
+            last_reported: time,
             context: Context::with_id("01H0D6K3RFJAYAV2093ZW30PCW"),
         }
     }
@@ -319,7 +359,7 @@ mod tests {
     fn utc_dictionary_preserves_distinct_times_and_context() {
         let mut state = sample();
         state.last_updated = "1984-12-08T12:00:01.123Z".parse().unwrap();
-        state.last_reported = Some("1984-12-08T12:00:02.000001Z".parse().unwrap());
+        state.last_reported = "1984-12-08T12:00:02.000001Z".parse().unwrap();
         state.context.parent_id = Some("parent".into());
         state.context.user_id = Some("user".into());
         let dict = state.as_dict();
@@ -344,7 +384,7 @@ mod tests {
         // The pinned dictionary conversion cases, with distinct timestamps to catch swaps.
         let mut original = sample();
         original.last_updated = "1984-12-08T12:00:01.123Z".parse().unwrap();
-        original.last_reported = Some("1984-12-08T12:00:02.000001Z".parse().unwrap());
+        original.last_reported = "1984-12-08T12:00:02.000001Z".parse().unwrap();
         original.context = Context {
             id: "id".into(),
             parent_id: Some("parent".into()),
@@ -467,17 +507,66 @@ mod tests {
         );
     }
 
-    #[test]
-    fn legacy_serialization_still_omits_missing_fields() {
-        let mut state = sample();
-        state.last_reported = None;
-        let legacy = serde_json::to_value(&state).unwrap();
-        assert_eq!(legacy["last_updated"], "1984-12-08T12:00:00Z");
-        assert_eq!(legacy["context"], json!({"id": state.context.id}));
-        assert!(legacy.get("last_reported").is_none());
+    // The legacy serde shape covered by the original omission test, with
+    // distinct change and update times to distinguish their fallback behavior.
+    fn legacy_state_record() -> Value {
+        json!({
+            "entity_id": "happy.happy",
+            "state": "on",
+            "attributes": {"pig": "dog"},
+            "last_changed": "1984-12-08T11:00:00Z",
+            "last_updated": "1984-12-08T12:00:00Z",
+            "context": {"id": "legacy-context"},
+        })
+    }
+
+    fn assert_legacy_report_time_uses_update_time(mut record: Value) {
+        let state: State = serde_json::from_value(record.clone()).unwrap();
+        record["last_reported"] = json!("1984-12-08T12:00:00Z");
+        assert_eq!(json!(state.last_reported), record["last_reported"]);
+        assert_eq!(serde_json::to_value(&state).unwrap(), record);
         assert_eq!(
             state.as_dict()["last_reported"],
             "1984-12-08T12:00:00+00:00"
         );
+    }
+
+    #[test]
+    fn legacy_serde_resolves_an_omitted_report_time_from_the_update_time() {
+        assert_legacy_report_time_uses_update_time(legacy_state_record());
+    }
+
+    #[test]
+    fn legacy_serde_resolves_a_null_report_time_from_the_update_time() {
+        let mut record = legacy_state_record();
+        record["last_reported"] = Value::Null;
+        assert_legacy_report_time_uses_update_time(record);
+    }
+
+    #[test]
+    fn restore_preserves_explicit_unordered_timestamps_in_both_input_formats() {
+        let mut legacy = legacy_state_record();
+        legacy["last_reported"] = json!("1984-12-08T10:00:00Z");
+        let mut dictionary = sample().as_dict();
+        dictionary["last_changed"] = json!("1984-12-08T11:00:00+00:00");
+        dictionary["last_updated"] = json!("1984-12-08T12:00:00+00:00");
+        dictionary["last_reported"] = json!("1984-12-08T10:00:00+00:00");
+
+        let from_serde: State = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(serde_json::to_value(from_serde).unwrap(), legacy);
+        let from_dict = restore(&dictionary).unwrap().unwrap();
+        assert_eq!(from_dict.as_dict(), dictionary);
+    }
+
+    #[test]
+    fn legacy_serde_rejects_missing_required_and_malformed_report_times() {
+        for field in ["last_changed", "last_updated"] {
+            let mut record = legacy_state_record();
+            record.as_object_mut().unwrap().remove(field);
+            assert!(serde_json::from_value::<State>(record).is_err(), "{field}");
+        }
+        let mut record = legacy_state_record();
+        record["last_reported"] = json!("invalid");
+        assert!(serde_json::from_value::<State>(record).is_err());
     }
 }

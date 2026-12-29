@@ -391,7 +391,7 @@ fn state_to_response(s: &ha_core::State) -> StateResponse {
         attributes: s.attributes.clone(),
         last_changed: s.last_changed.to_rfc3339(),
         last_updated: s.last_updated.to_rfc3339(),
-        last_reported: s.last_reported.unwrap_or(s.last_updated).to_rfc3339(),
+        last_reported: s.last_reported.to_rfc3339(),
         context: ContextResponse {
             id: s.context.id.to_string(),
             parent_id: s.context.parent_id.clone(),

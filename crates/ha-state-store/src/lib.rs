@@ -153,7 +153,7 @@ impl StateStore {
 
             // Update last_reported on the existing state
             let mut updated = existing.clone();
-            updated.last_reported = Some(now);
+            updated.last_reported = now;
             self.states.insert(entity_id_str.clone(), updated.clone());
 
             debug!(
@@ -165,7 +165,7 @@ impl StateStore {
             let event_data = StateReportedData {
                 entity_id,
                 new_state: updated.clone(),
-                old_last_reported,
+                old_last_reported: Some(old_last_reported),
                 last_reported: now,
             };
             self.event_bus.fire_typed(event_data, context);

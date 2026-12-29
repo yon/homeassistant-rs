@@ -26,7 +26,7 @@ pub async fn handle_get_states(
                 "attributes": s.attributes,
                 "last_changed": s.last_changed.to_rfc3339(),
                 "last_updated": s.last_updated.to_rfc3339(),
-                "last_reported": s.last_reported.unwrap_or(s.last_updated).to_rfc3339(),
+                "last_reported": s.last_reported.to_rfc3339(),
                 "context": {
                     "id": s.context.id.to_string(),
                     "parent_id": s.context.parent_id,
