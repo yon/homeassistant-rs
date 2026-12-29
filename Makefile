@@ -178,7 +178,8 @@ test-compare: ## Run API comparison tests against Python HA (requires Docker)
 	$(MAKE) -f tests/Makefile compare
 
 .PHONY: test-ha-compat
-test-ha-compat: verify-python ## Run HA test suite with Rust extension
+test-ha-compat: verify-python ## Verify the complete mixed HA suite
+	$(PYTHON) -m unittest discover -s tests/ha_compat -p test_completion.py
 	$(PYTHON) tests/ha_compat/run_tests.py --all -v
 
 .PHONY: test-integration
