@@ -1,24 +1,31 @@
 """Run one trusted pytest batch and emit the v1 evidence stream."""
 
 import argparse
+import hashlib
 import json
 import os
 import sys
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
+from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
+from types import MappingProxyType, ModuleType
 
 import pytest
 
-# Isolated mode omits the script directory. Import only the adjacent trusted binding.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    import unit_conversion as units
-finally:
-    sys.path.pop(0)
-
-
-NODE = "tests/util/test_unit_conversion.py"
+UNITS = "tests/util/test_unit_conversion.py"
+TEMPLATE = "tests/components/template/test_validators.py"
+APPROVED_SOURCES = MappingProxyType({
+    UNITS: "0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d",
+    TEMPLATE: "c67a1050b00b6091ea19e5732d32c8ab1d80b7dc01a22c9b14ab4d8a89eebaf8",
+})
+TEMPLATE_MODULES = frozenset({
+    "homeassistant", "homeassistant.components", "homeassistant.components.template",
+    "homeassistant.components.template.template_entity",
+    "homeassistant.components.template.validators", "homeassistant.const",
+    "homeassistant.core", "homeassistant.helpers", "homeassistant.helpers.template",
+    "tests.components.template.conftest",
+})
 MAX_REPLY_BYTES = 1024 * 1024
 
 
@@ -39,14 +46,40 @@ def reject_constant(value):
     raise BoundaryError(f"non-JSON reply constant: {value}")
 
 
+def load_binding(name):
+    # Isolated mode omits the script directory. Only load the adjacent trusted binding.
+    directory = Path(__file__).resolve().parent
+    sys.path.insert(0, str(directory))
+    try:
+        spec = find_spec(name)
+        if (spec is None or spec.origin is None
+                or Path(spec.origin).resolve() != directory / f"{name}.py"):
+            raise BoundaryError(f"foreign batch binding: {name}")
+        return import_module(name)
+    finally:
+        sys.path.pop(0)
+
+
+def verify_source(root, node):
+    source = root / node
+    if source.resolve(strict=True) != source or not source.is_file():
+        raise BoundaryError("approved pytest source is not a regular, non-symlink file")
+    with source.open("rb") as handle:
+        if hashlib.file_digest(handle, "sha256").hexdigest() != APPROVED_SOURCES[node]:
+            raise BoundaryError("approved pytest source digest mismatch")
+
+
 class Batch:
     """Bind calls and pytest phase reports to one collection attempt per node."""
 
-    def __init__(self, lane, run_id, root, wire):
+    def __init__(self, lane, run_id, root, wire, node, scope):
         self.lane = lane
         self.run_id = run_id
         self.root = root
         self.wire = wire
+        self.node = node
+        self.binding = None
+        self.scope = scope
         self.cases = {}
         self.active = None
         self.seq = 0
@@ -54,13 +87,24 @@ class Batch:
         self.errors = []
 
     def bootstrap(self):
+        if self.node == TEMPLATE:
+            strict = self.binding.build_strict_binding(
+                self.strict_template_call, invalidate=self.invalidate
+            )
+            for name, module in strict.modules.items():
+                if (name not in TEMPLATE_MODULES or name in sys.modules
+                        or not isinstance(module, ModuleType) or module.__name__ != name
+                        or module.__spec__ is not None or module.__loader__ is not None
+                        or hasattr(module, "__file__")):
+                    raise BoundaryError(f"unapproved template fixture module: {name}")
+            sys.modules.update(strict.modules)
+            return [strict.fixtures]
         reply = self.exchange({"case_id": None, "node_id": None, "seq": 0,
                                "phase": "collection", "op": "units.catalog", "args": {}})
         if set(reply) != {"ok"}:
             raise BoundaryError("missing successful Rust catalog")
-        units.install(reply["ok"], self.strict_call)
-        # Invalidation is sticky even if an exported test catches the import error.
-        sys.meta_path.insert(0, self)
+        self.binding.install(reply["ok"], self.strict_call)
+        return []
 
     def emit(self, kind, **fields):
         print(json.dumps({"v": 1, "kind": kind, "run_id": self.run_id, **fields},
@@ -88,20 +132,19 @@ class Batch:
         return result["result"]
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.partition(".")[0] == "homeassistant":
+        if (fullname.partition(".")[0] == "homeassistant"
+                or (self.node == TEMPLATE and fullname == "tests.components.template.conftest")):
             self.imports.append(fullname)
             raise ModuleNotFoundError("Python Core is unavailable", name=fullname)
         return None
 
+    def invalidate(self, error):
+        self.errors.append(str(error))
+
     def observe(self, op, args, perform=None):
-        if self.active is None:
-            self.errors.append(f"{op} outside a case phase")
-            raise BoundaryError(self.errors[-1])
-        case, node, phase = self.active
-        self.seq += 1
-        call = {"case_id": case, "node_id": node, "seq": self.seq,
-                "phase": phase, "op": op, "args": args}
+        units = self.binding
         try:
+            call = self.start_call(op, args)
             units.validate_arguments(args)
             if perform is None:
                 result = units.decode_result(self.exchange(call))
@@ -121,6 +164,33 @@ class Batch:
         self.emit("trace", **call, result=encoded)
         return result
 
+    def observe_template(self, op, args, *, present=None, perform=None):
+        try:
+            if op != "template.validate" or type(args) is not dict:
+                raise BoundaryError("malformed template operation")
+            call = self.start_call(op, args)
+            if perform is None:
+                reply = self.exchange(call)
+                error = reply.get("error")
+                if (set(reply) == {"error"} and type(error) is dict
+                        and error.get("code") == "BindingError"
+                        and isinstance(error.get("detail"), str)):
+                    raise self.binding.BindingError(error["detail"])
+                if set(reply) != {"ok"} or type(reply["ok"]) is not dict:
+                    raise BoundaryError("malformed template outcome envelope")
+                shown = present(reply)
+            else:
+                shown = perform()
+            if (type(shown.result) is not dict or set(shown.result) != {"ok"}
+                    or type(shown.result["ok"]) is not dict):
+                raise BoundaryError("malformed presented template outcome")
+            self.emit("trace", **call, result=shown.result)
+            return shown.value
+        except Exception as error:
+            # This remains set even if pytest or the fixture catches the exception.
+            self.invalidate(error)
+            raise
+
     @contextmanager
     def phase(self, item, phase):
         self.active = self.cases[item.nodeid], item.nodeid, phase
@@ -132,7 +202,9 @@ class Batch:
     def pytest_collection_finish(self, session):
         nodes = [item.nodeid for item in session.items]
         if not nodes or len(set(nodes)) != len(nodes) or any(
-            not node.startswith(f"{NODE}::") for node in nodes
+            not node.startswith(f"{self.node}::") for node in nodes
+        ) or any(
+            item.path.resolve() != self.root / self.node for item in session.items
         ):
             self.errors.append("empty, duplicate, or foreign pytest inventory")
             raise BoundaryError(self.errors[-1])
@@ -178,10 +250,27 @@ class Batch:
 
     def pytest_sessionstart(self, session):
         if self.lane == "stock":
-            units.instrument_stock(self.observe)
+            if self.node == TEMPLATE:
+                self.scope.enter_context(self.binding.instrument_stock(self.stock_template_call))
+            else:
+                self.binding.instrument_stock(self.observe)
+
+    def start_call(self, op, args):
+        if self.active is None:
+            raise BoundaryError(f"{op} outside a case phase")
+        case, node, phase = self.active
+        self.seq += 1
+        return {"case_id": case, "node_id": node, "seq": self.seq,
+                "phase": phase, "op": op, "args": args}
+
+    def stock_template_call(self, op, args, perform):
+        return self.observe_template(op, args, perform=perform)
 
     def strict_call(self, op, args):
         return self.observe(op, args)
+
+    def strict_template_call(self, op, args, present):
+        return self.observe_template(op, args, present=present)
 
 
 def main() -> int:
@@ -190,32 +279,48 @@ def main() -> int:
     parser.add_argument("--lane", required=True, choices=("stock", "strict"))
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("target", choices=(NODE,))
+    parser.add_argument("target", choices=tuple(APPROVED_SOURCES))
     options = parser.parse_args()
     root = options.root.resolve()
     sys.stdout.reconfigure(encoding="utf-8")
-    batch = Batch(options.lane, options.run_id, root, sys.stdout)
     status = 1
+    scope = ExitStack()
+    batch = Batch(options.lane, options.run_id, root, sys.stdout, options.target, scope)
     with redirect_stdout(sys.stderr):
         try:
-            if not options.run_id or not (root / NODE).is_file():
-                raise BoundaryError("missing run identity or approved test file")
+            if not options.run_id:
+                raise BoundaryError("missing run identity")
+            verify_source(root, options.target)
             os.chdir(root)
             os.environ.pop("PYTEST_ADDOPTS", None)
             os.environ.pop("PYTEST_PLUGINS", None)
-            args = ["-s", "-p", "no:cacheprovider", "--rootdir", str(root)]
             if options.lane == "strict":
                 if find_spec("homeassistant") is not None:
                     raise BoundaryError("Python Core is available in the strict environment")
+                sys.meta_path.insert(0, batch)
+            batch.binding = load_binding("template_binding" if options.target == TEMPLATE
+                                         else "unit_conversion")
+            args = ["-s", "-p", "no:cacheprovider", "--rootdir", str(root)]
+            plugins = [batch]
+            if options.lane == "strict":
                 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
                 args.extend(["-p", "no:terminal", "--noconftest", "--confcutdir", str(root),
                              "--import-mode=importlib", "-c", os.devnull])
-                batch.bootstrap()
+                if options.target == TEMPLATE:
+                    args.extend(["-p", "pytest_asyncio.plugin", "--asyncio-mode=auto",
+                                 "-o", "asyncio_default_fixture_loop_scope=function"])
+                plugins.extend(batch.bootstrap())
             else:
                 sys.path.insert(0, str(root))
-            status = int(pytest.main([*args, options.target], plugins=[batch]))
-        except (BoundaryError, units.InvalidPayload, OSError) as exc:
-            batch.errors.append(str(exc))
+            status = int(pytest.main([*args, options.target], plugins=plugins))
+            verify_source(root, options.target)
+        except Exception as exc:
+            batch.invalidate(exc)
+        finally:
+            try:
+                scope.close()
+            except Exception as exc:
+                batch.invalidate(exc)
     status = status or int(bool(batch.imports or batch.errors))
     batch.emit("end", status=status, imports=batch.imports, errors=batch.errors)
     return status

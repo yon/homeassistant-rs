@@ -16,14 +16,6 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/ha-core/Cargo.toml crates/ha-core/Cargo.toml
 RUN mkdir crates/ha-core/src && touch crates/ha-core/src/lib.rs && mbx fetch --locked
 COPY crates/ha-core crates/ha-core
-COPY <<'RS' crates/ha-core/examples/unit_batch.rs
-#[path = "unit_batch/units.rs"]
-mod units;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    units::serve(std::io::stdin().lock(), std::io::stdout().lock())
-}
-RS
 RUN --network=none mbx build --frozen -p ha-core --features serde_json/raw_value --example unit_batch
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=build /build/target/debug/examples/unit_batch /unit_batch

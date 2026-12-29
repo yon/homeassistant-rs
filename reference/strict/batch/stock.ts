@@ -4,11 +4,15 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pin from '../../manifest.json';
 import { sha256 } from './evidence';
-import { target, testDigest } from './images';
+import { type Suite, suiteInfo } from './suites';
 
 const upstream = 'https://github.com/home-assistant/core.git';
 const lockPath = join(import.meta.dir, '../../requirements.lock');
 const plugin = join(import.meta.dir, 'plugin.py');
+const templateExtras = {
+  path: join(import.meta.dir, 'template-stock-extras.lock'),
+  sha256: '468028718ed1150a06e009b3f6fae7aefe4c27eb082c9679fdcbceeb2abcdb0e',
+};
 
 export function prepareUpstream(scratch: string) {
   const repo = join(scratch, 'upstream');
@@ -21,7 +25,8 @@ export function prepareUpstream(scratch: string) {
   return repo;
 }
 
-export function captureStock(scratch: string, repo: string, runId: string) {
+export function captureStock(scratch: string, repo: string, runId: string, suite: Suite) {
+  const { target, testDigest } = suiteInfo(suite);
   // Never install dependencies into a caller's checkout. Materialize only the
   // independently pinned upstream commit in a new stock-only directory.
   const source = join(scratch, 'stock');
@@ -31,6 +36,8 @@ export function captureStock(scratch: string, repo: string, runId: string) {
   assert.equal(sha256(readFileSync(test)), testDigest, 'Wrong pinned stock test');
   const lock = readFileSync(lockPath, 'utf8');
   assert.equal(sha256(lock), pin.lockSha256, 'Changed stock dependency lock');
+  const extras = suite === 'template' ? templateExtras : undefined;
+  if (extras) assert.equal(sha256(readFileSync(extras.path)), extras.sha256, 'Changed stock template extras lock');
   const builder = lock.split(/\n(?=\S)/).find(line => line.startsWith('setuptools=='));
   assert(builder, 'Missing pinned stock package builder');
   const builderPath = join(scratch, 'stock-builder.txt');
@@ -45,7 +52,7 @@ export function captureStock(scratch: string, repo: string, runId: string) {
   uv('venv', '--managed-python', '--python', pin.python, venv);
   const pip = (action: string, ...args: string[]) => uv('pip', action, '--python', python, '--quiet', ...args);
   pip('install', '--require-hashes', '-r', builderPath);
-  pip('sync', '--require-hashes', '--no-build-isolation', lockPath);
+  pip('sync', '--require-hashes', '--no-build-isolation', lockPath, ...extras ? [extras.path] : []);
   pip('install', '--offline', '--no-build-isolation', '--no-deps', source, join(source, 'packages/pytest-homeassistant'));
   pip('check');
   assert.equal(run(python, ['--version']).trim(), `Python ${pin.python}`);
@@ -54,5 +61,5 @@ export function captureStock(scratch: string, repo: string, runId: string) {
     PATH: `${venv}/bin:/usr/bin:/bin`, TMPDIR: scratch, UV_OFFLINE: '1',
   });
   assert.equal(sha256(readFileSync(test)), testDigest, 'Stock test changed during the run');
-  return observations;
+  return { observations, extrasLockSha256: extras?.sha256 };
 }

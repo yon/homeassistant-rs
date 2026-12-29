@@ -1,0 +1,56 @@
+{
+  "stockContentSha256": "bc2686be28a9b538bdde0a7029b00f90daa15df3dd26ec6a5e7d0915da58be45",
+  "tolerance": [],
+  "faults": [
+    {
+      "kind": "enum",
+      "nodeId": "tests/components/template/test_validators.py::test_enum[mmmm-mmmm-config0-Received invalid test state: {} for entity test.test, expected one of mmmm, beer, is, good]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/components/template/test_validators.py",
+        "line": 129
+      },
+      "changed": {
+        "ok": {
+          "result": {
+            "kind": "enum_member",
+            "value": "beer"
+          },
+          "diagnostic": null
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/template_validation/mod.rs",
+        "sourceSha256": "3f3a549186ea00414f3ad23f4d75786e6262a5edf40ddff36d818628ec26b564",
+        "before": "                Decision::Keep(Output::Null)\n            } else {\n                rule.convert(&input)?",
+        "after": "                Decision::Keep(Output::Null)\n            } else if matches!(&target, Target::Assigned { entity_id, attribute } if entity_id.to_string() == \"test.test\" && attribute == \"state\")\n                && matches!(&rule, Rule::Enum(rule) if rule.on.is_none() && rule.off.is_none() && rule.catalog.values().all(|active| *active))\n                && matches!(input.kind(), Kind::String(\"mmmm\")) {\n                Decision::Keep(Output::EnumMember(\"beer\".into()))\n            } else {\n                rule.convert(&input)?"
+      }
+    },
+    {
+      "kind": "identifier",
+      "nodeId": "tests/components/template/test_validators.py::test_entity_config_repair_identifier[section_unique_id]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/components/template/test_validators.py",
+        "line": 1251
+      },
+      "changed": {
+        "ok": {
+          "result": {
+            "kind": "string",
+            "value": "unique_id: kitchen"
+          },
+          "diagnostic": null
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/template_validation/mod.rs",
+        "sourceSha256": "3f3a549186ea00414f3ad23f4d75786e6262a5edf40ddff36d818628ec26b564",
+        "before": "                Some(section) => format!(\"unique_id: {section}-{id}\"),",
+        "after": "                Some(section) if section == \"first_floor\" && id == \"kitchen\" => format!(\"unique_id: {id}\"),\n                Some(section) => format!(\"unique_id: {section}-{id}\"),"
+      }
+    }
+  ]
+}

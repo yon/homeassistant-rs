@@ -1,5 +1,6 @@
 """Exercise the batch CLI with an external, scripted peer."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -31,7 +32,14 @@ def command(tmp_path, source, *, lane="strict", path=NODE):
     test = root / path
     test.parent.mkdir(parents=True, exist_ok=True)
     test.write_text(dedent(source), encoding="utf-8")
-    return [sys.executable, "-IB", str(PLUGIN), "--lane", lane, "--run-id", RUN,
+    # Only this test process authorizes the reduced fixture, never the shipped CLI.
+    digest = hashlib.sha256(test.read_bytes()).hexdigest()
+    launcher = (
+        f"import sys; sys.path.insert(0, {str(PLUGIN.parent)!r}); import plugin; "
+        f"plugin.APPROVED_SOURCES = {{**plugin.APPROVED_SOURCES, {NODE!r}: {digest!r}}}; "
+        "sys.exit(plugin.main())"
+    )
+    return [sys.executable, "-IB", "-c", launcher, "--lane", lane, "--run-id", RUN,
             "--root", str(root), "--", path], root
 
 

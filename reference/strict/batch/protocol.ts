@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import type { Call, Observation, Reply, Result } from './evidence';
 import { finiteWireNumber, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
+import type { Suite } from './suites';
+import { templateArguments, templateSuccess } from './template-wire';
 
 export type RecordValue = Record<string, unknown>;
 export const phases = ['setup', 'call', 'teardown'] as const;
@@ -32,12 +34,17 @@ function identity(value: RecordValue) {
   assert(text(value.case_id) && text(value.node_id), 'Missing case or node identity');
 }
 
-function invocation(value: RecordValue, checkedUnitInput: boolean) {
+function invocation(value: RecordValue, checkedUnitInput: boolean, suite: Suite) {
   identity(value);
   assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq > 0, 'Invalid case sequence');
   assert(phases.some(phase => phase === value.phase), 'Invalid invocation phase');
-  assert(operations.some(op => op === value.op), 'Unknown operation');
   const args = object(value.args, 'arguments');
+  if (suite === 'template') {
+    assert(value.op === 'template.validate', 'Unexpected operation for template batch');
+    templateArguments(args);
+    return;
+  }
+  assert(operations.some(op => op === value.op), 'Unknown operation for unit batch');
   shape(args, value.op === 'units.ratio' ? 'converter from to' : 'converter from to value', 'arguments');
   assert(text(args.converter), 'Invalid converter');
   for (const label of [args.from, args.to]) assert(label === null || typeof label === 'string', 'Invalid unit input');
@@ -47,7 +54,7 @@ function invocation(value: RecordValue, checkedUnitInput: boolean) {
   }
 }
 
-export function result(value: unknown, catalog = false): Result {
+export function result(value: unknown, catalog = false, suite: Suite = 'units'): Result {
   const parsed = object(value, 'result');
   if (Object.hasOwn(parsed, 'ok')) {
     shape(parsed, 'ok', 'result');
@@ -63,6 +70,8 @@ export function result(value: unknown, catalog = false): Result {
         assert(Array.isArray(converter.valid_units) && converter.valid_units.every(unit => unit === null || typeof unit === 'string'),
           'Invalid catalog unit');
       }
+    } else if (suite === 'template') {
+      templateSuccess(parsed.ok);
     } else if (parsed.ok !== null && !finiteWireNumber(parsed.ok) && !wireInteger(parsed.ok)) {
       assert(typeof parsed.ok === 'object', 'Invalid numeric result type or unsupported integer result');
       const marker = object(parsed.ok, 'nonfinite marker');
@@ -94,7 +103,34 @@ export function checkUnitMessage(message: unknown, runId: string): Call | Observ
   return checkMessage(message, runId, true);
 }
 
-function checkMessage(message: unknown, runId: string, checkedUnitInput = false): Call | Observation | Reply {
+function parseTemplateJson(source: string): unknown {
+  const value = parseExactJson(source);
+  // Syntax is already checked. In valid JSON, only an object key is followed
+  // by a colon. Consume whole strings so punctuation inside them is ignored.
+  const objects: Set<string>[] = [];
+  for (const [token, quoted, colon] of source.matchAll(/("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?|[{}]/gu)) {
+    if (token === '{') objects.push(new Set());
+    else if (token === '}') objects.pop();
+    else if (colon) {
+      const keys = objects.at(-1);
+      assert(keys, 'Missing JSON object for key');
+      const key: string = JSON.parse(quoted);
+      assert(!keys.has(key), `Duplicate JSON key ${JSON.stringify(key)}`);
+      keys.add(key);
+    }
+  }
+  return value;
+}
+
+export function readBatchMessage(line: string, runId: string, suite: Suite): Call | Observation | Reply {
+  return suite === 'units' ? readUnitMessage(line, runId) : checkMessage(parseTemplateJson(line), runId, false, suite);
+}
+
+export function checkBatchMessage(message: unknown, runId: string, suite: Suite): Call | Observation | Reply {
+  return checkMessage(message, runId, suite === 'units', suite);
+}
+
+function checkMessage(message: unknown, runId: string, checkedUnitInput = false, suite: Suite = 'units'): Call | Observation | Reply {
   const value = object(message, 'wire message');
   assert(value.v === 1, 'Unexpected batch wire version');
   assert.equal(value.run_id, runId, 'Foreign run id');
@@ -104,20 +140,22 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false)
       const isTrace = value.kind === 'trace';
       shape(value, `v run_id kind case_id node_id seq phase op args${isTrace ? ' result' : ''}`, 'invocation');
       if (!isTrace && value.op === 'units.catalog') {
+        assert(suite === 'units', 'Unexpected catalog request for template batch');
         assert(value.case_id === null && value.node_id === null && value.seq === 0 && value.phase === 'collection',
           'Invalid catalog request');
         assert.deepEqual(value.args, {}, 'Invalid catalog arguments');
       } else {
-        invocation(value, checkedUnitInput);
-        if (isTrace) result(value.result);
+        invocation(value, checkedUnitInput, suite);
+        if (isTrace) result(value.result, false, suite);
       }
       break;
     }
     case 'reply':
       shape(value, 'v run_id kind case_id seq result', 'reply');
       assert(value.case_id === null || text(value.case_id), 'Invalid reply case identity');
+      assert(suite === 'units' || value.case_id !== null, 'Unexpected catalog reply for template batch');
       assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq >= 0, 'Invalid reply sequence');
-      result(value.result, value.case_id === null);
+      result(value.result, value.case_id === null, suite);
       break;
     case 'inventory':
       shape(value, 'v run_id kind cases', 'inventory');
@@ -161,7 +199,7 @@ export function matchingReply(call: Call, reply: Reply) {
 
 export function rustRequest(call: Call, requestId: string): string {
   const { op, args } = call;
-  return stringifyExactJson({ request_id: requestId, op, args }, new Set([args]));
+  return stringifyExactJson({ request_id: requestId, op, args }, op === 'template.validate' ? undefined : new Set([args]));
 }
 
 export function bindRustReply(line: string, requestId: string, call: Call): string {
@@ -171,7 +209,8 @@ export function bindRustReply(line: string, requestId: string, call: Call): stri
   assert(header && line.endsWith('}'), 'Invalid Rust reply fields');
   assert.equal(header[1], requestId, 'Wrong Rust reply request identity');
   const rawResult = line.slice(header[0].length, -1);
-  result(parseExactJson(rawResult), call.op === 'units.catalog');
+  if (call.op === 'template.validate') result(parseTemplateJson(rawResult), false, 'template');
+  else result(parseExactJson(rawResult), call.op === 'units.catalog');
   const { v, run_id, case_id, seq } = call;
   return `${JSON.stringify({ v, run_id, kind: 'reply', case_id, seq }).slice(0, -1)},"result":${rawResult}}`;
 }

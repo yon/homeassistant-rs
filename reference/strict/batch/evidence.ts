@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { type ExactFloat, finiteFloat } from './exact-json';
-import { checkUnitMessage, finite, matchingReply, phases, readMessage, readUnitMessage, result, uuid } from './protocol';
+import { finiteFloat } from './exact-json';
+import { checkBatchMessage, finite, matchingReply, phases, readBatchMessage, readMessage, result, uuid } from './protocol';
+import type { Suite } from './suites';
 
 export type Phase = 'setup' | 'call' | 'teardown';
 export type Result = { ok: unknown } | { error: { code: string; detail: string } };
@@ -14,7 +15,7 @@ export type Invocation = {
   seq: number;
   phase: Phase;
   op: string;
-  args: Record<string, string | number | bigint | ExactFloat | null>;
+  args: Record<string, unknown>;
 };
 export type Call = Envelope & { kind: 'call' } & (
   | (Case & Invocation)
@@ -47,6 +48,7 @@ export type FaultTarget = { nodeId: string; seq: number; failure: Failure; chang
 export type FaultExpectation = FaultTarget & { sharedDirect?: FaultTarget };
 export type BatchEvidence = {
   approved: {
+    suite?: Suite;
     revision: string;
     upstream: string;
     testSha256: string;
@@ -88,14 +90,14 @@ export function checkStock(approved: BatchEvidence['approved'], stock: BatchEvid
   assert.equal(stock.testSha256, approved.testSha256, 'Wrong test digest');
   assert.equal(sha256(stock.observationJsonl), approved.stockObservationSha256, 'Wrong reviewed stock trace digest');
   uuid(stock.runId);
-  return account(approved, readObservations(stock.observationJsonl, stock.runId, 'stock'), stock.runId, stock.exitCode, false);
+  return account(approved, readObservations(stock.observationJsonl, stock.runId, 'stock', approved.suite ?? 'units'), stock.runId, stock.exitCode, false);
 }
 
-function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict') {
+function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict', suite: Suite) {
   const lines = jsonl.split('\n');
   assert.equal(lines.pop(), '', `Missing terminal newline in ${lane} JSONL`);
   return lines.map((line) => {
-    const event = readUnitMessage(line, runId);
+    const event = readBatchMessage(line, runId, suite);
     assert(event.kind !== 'call' && event.kind !== 'reply', `Unexpected ${lane} wire record`);
     return event;
   });
@@ -150,6 +152,7 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
   assert.equal(end.run_id, runId, 'Foreign end record');
   assert.deepEqual(end.imports, [], 'Unexpected Python Core import');
   assert.deepEqual(end.errors, [], 'Batch reported binding errors');
+  if (approved.suite === 'template') assert(calls.every(trace => 'ok' in trace.result), 'Template evidence contains a binding error');
   assert.equal(faultCases, targets.length, 'Missing designated fault case');
   assert.equal(end.status, mutant ? 1 : 0, 'Wrong pytest status');
   assert.equal(exitCode, end.status, 'Wrong process exit status');
@@ -162,35 +165,37 @@ function strictCalls(approved: BatchEvidence['approved'], run: StrictRun, mutant
   assert.match(run.pythonImage, imageId);
   assert.match(run.rustImage, imageId);
   assert.equal(run.revision, approved.revision, 'Wrong candidate revision');
+  const suite = approved.suite ?? 'units';
   const observations = run.observations.map((item) => {
-    const event = checkUnitMessage(item, run.runId);
+    const event = checkBatchMessage(item, run.runId, suite);
     assert(event.kind !== 'call' && event.kind !== 'reply', 'Unexpected strict observation');
     return event;
   });
   if (run.observationJsonl !== undefined) {
-    const captured = readObservations(run.observationJsonl, run.runId, 'strict');
+    const captured = readObservations(run.observationJsonl, run.runId, 'strict', suite);
     assert.equal(observations.length, captured.length, 'Structured observation count differs from captured Python trace');
     for (const [index, observed] of observations.entries()) {
       assert.deepEqual(observed, captured[index], `Structured observation ${index + 1} differs from captured Python trace`);
     }
   }
   const traces = account(approved, observations, run.runId, run.exitCode, mutant);
-  assert.equal(run.exchanges.length, traces.length + 1, 'Missing raw exchange or unexpected raw reply');
+  const offset = suite === 'units' ? 1 : 0;
+  assert.equal(run.exchanges.length, traces.length + offset, 'Missing raw exchange or unexpected raw reply');
   const exchanges = run.exchanges.map(({ requestLine, replyLine }) => {
-    const call = readUnitMessage(requestLine, run.runId);
-    const reply = readMessage(replyLine, run.runId);
+    const call = readBatchMessage(requestLine, run.runId, suite);
+    const reply = suite === 'units' ? readMessage(replyLine, run.runId) : readBatchMessage(replyLine, run.runId, suite);
     assert(call.kind === 'call' && reply.kind === 'reply', 'Invalid raw exchange');
     matchingReply(call, reply);
     return { call, reply };
   });
-  assert.equal(exchanges[0].call.op, 'units.catalog', 'Missing catalog exchange');
+  if (offset) assert.equal(exchanges[0].call.op, 'units.catalog', 'Missing catalog exchange');
   for (const [index, trace] of traces.entries()) {
-    const { call, reply } = exchanges[index + 1];
+    const { call, reply } = exchanges[index + offset];
     const { result: presented, ...request } = trace;
     assert.deepEqual(call, { ...request, kind: 'call' }, 'Raw request does not match case, phase, order, sequence or arguments');
     assert.deepEqual(reply.result, presented, 'Raw result differs from presented result');
   }
-  return { traces, catalog: exchanges[0].reply.result };
+  return { traces, catalog: offset ? exchanges[0].reply.result : undefined };
 }
 
 function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace[], clean: readonly Trace[]) {
@@ -205,6 +210,10 @@ function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace
     assert.deepEqual(callFields(actual), callFields(expected), `Stock case, phase, order or input mismatch: ${id}`);
     const left = expected.result;
     const right = actual.result;
+    if (approved.suite === 'template') {
+      assert.deepEqual(right, left, `Wrong exact stock result: ${id}`);
+      continue;
+    }
     if ('error' in left) {
       assert('error' in right, `Wrong stock error result type: ${id}`);
       assert.equal(right.error.code, left.error.code, `Wrong stock exception class: ${id}`);
@@ -264,7 +273,7 @@ export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvid
     assert.deepEqual(callFields(mutant), callFields(original), `Fault changed case, phase, order or inputs: ${id}`);
     const target = targetByCall.get(id);
     if (target) {
-      result(target.changed);
+      result(target.changed, false, approved.suite);
       assert(!isDeepStrictEqual(original.result, mutant.result), `Mutant result did not change: ${id}`);
       assert.deepEqual(mutant.result, target.changed, `Wrong mutant result: ${id}`);
       changed += 1;
