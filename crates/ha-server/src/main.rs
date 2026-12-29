@@ -3,6 +3,8 @@
 //! Main entry point for the Home Assistant Rust implementation.
 
 mod automation_engine;
+#[cfg(feature = "python")]
+mod light_control;
 mod services;
 
 use anyhow::Result;
@@ -992,7 +994,7 @@ fn initialize_entity_states_from_registry(hass: &HomeAssistant) {
     );
 }
 
-/// Handle entity service calls directly in Rust via state store manipulation.
+/// Handle legacy non-light entity service calls via state store manipulation.
 ///
 /// Returns `Some(true)` if the service was handled, `Some(false)` if the service
 /// is not supported for this entity, or `None` if the entity doesn't exist.
@@ -1006,12 +1008,15 @@ fn handle_entity_service_rust(
 ) -> Option<bool> {
     let current = states.get(entity_id)?;
     let domain = entity_id.split('.').next().unwrap_or("");
+    if domain == "light" {
+        return Some(false);
+    }
 
     let new_state = match service {
         "turn_on" => Some("on".to_string()),
         "turn_off" => Some("off".to_string()),
         "toggle" => match domain {
-            "light" | "switch" | "fan" | "siren" | "humidifier" | "input_boolean" => {
+            "switch" | "fan" | "siren" | "humidifier" | "input_boolean" => {
                 Some(if current.state == "on" { "off" } else { "on" }.to_string())
             }
             "lock" => Some(
@@ -1065,8 +1070,8 @@ fn handle_entity_service_rust(
 ///
 /// After loading entities from disk, we register services like
 /// `light.turn_on`, `light.turn_off` etc. in the Rust ServiceRegistry so that
-/// service calls route to the Python entity methods (for device control) and
-/// always update the Rust state store (for UI).
+/// service calls route to Python entity methods. Registry-backed light commands
+/// have dispatch access only; other domains still use the legacy state fallback.
 #[cfg(feature = "python")]
 fn register_python_entity_services(
     services: &ServiceRegistry,
@@ -1108,29 +1113,28 @@ fn register_python_entity_services(
                 continue;
             }
 
-            let async_bridge_clone = async_bridge.clone();
-            let domain_clone = domain.clone();
-            let service_clone = service_name.to_string();
-            let states_clone = states.clone();
+            let description = ServiceDescription {
+                domain: domain.clone(),
+                service: service_name.to_string(),
+                name: None,
+                description: Some(format!("Call {} on {} entities", service_name, domain)),
+                schema: None,
+                target: Some(json!({
+                    "entity": {
+                        "domain": domain
+                    }
+                })),
+                supports_response: SupportsResponse::None,
+            };
+            if domain == "light" {
+                light_control::register(services, description, async_bridge.clone());
+            } else {
+                let async_bridge_clone = async_bridge.clone();
+                let domain_clone = domain.clone();
+                let service_clone = service_name.to_string();
+                let states_clone = states.clone();
 
-            services.register_with_description(
-                ServiceDescription {
-                    domain: domain.clone(),
-                    service: service_name.to_string(),
-                    name: None,
-                    description: Some(format!(
-                        "Call {} on {} entities",
-                        service_name, domain
-                    )),
-                    schema: None,
-                    target: Some(json!({
-                        "entity": {
-                            "domain": domain
-                        }
-                    })),
-                    supports_response: SupportsResponse::None,
-                },
-                move |call: ServiceCall| {
+                services.register_with_description(description, move |call: ServiceCall| {
                     let async_bridge = async_bridge_clone.clone();
                     let domain = domain_clone.clone();
                     let service = service_clone.clone();
@@ -1222,8 +1226,8 @@ fn register_python_entity_services(
 
                         Ok(None)
                     }
-                },
-            );
+                });
+            }
 
             info!("Registered service: {}.{}", domain, service_name);
         }
@@ -1490,7 +1494,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// Helper to create a HomeAssistant instance with test registries
-    fn create_test_hass(temp_dir: &TempDir) -> HomeAssistant {
+    pub(super) fn create_test_hass(temp_dir: &TempDir) -> HomeAssistant {
         let registries = Arc::new(Registries::new(temp_dir.path()));
         HomeAssistant::new(temp_dir.path(), registries)
     }
@@ -2239,6 +2243,122 @@ input_boolean:
         );
     }
 
+    #[cfg(feature = "python")]
+    pub(super) async fn light_api_request(
+        addr: &str,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> (u16, serde_json::Value) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+        let status = headers.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, serde_json::from_str(body).unwrap())
+    }
+
+    #[cfg(feature = "python")]
+    pub(super) async fn with_light_test_api(
+        hass: &HomeAssistant,
+        config_dir: &Path,
+        run: impl AsyncFnOnce(&str),
+    ) {
+        let api = build_api_state(
+            hass,
+            CoreConfig::default(),
+            config_dir,
+            Vec::new(),
+            None,
+            None,
+        );
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = port.local_addr().unwrap().to_string();
+        // The public server binds its own listener. Poll it first on this runtime.
+        drop(port);
+        tokio::select! {
+            biased;
+            result = ha_api::start_server(api, &addr) => panic!("API server stopped: {result:?}"),
+            result = tokio::time::timeout(std::time::Duration::from_secs(5), run(&addr)) => {
+                result.expect("loopback API requests timed out");
+            }
+        }
+    }
+
+    #[cfg(feature = "python")]
+    #[tokio::test]
+    async fn light_stays_off_when_public_turn_on_cannot_dispatch() {
+        let temp_dir = TempDir::new().unwrap();
+        let hass = create_test_hass(&temp_dir);
+        let entity_id = "light.hall";
+        hass.registries
+            .entities
+            .get_or_create("test", entity_id, None, None, None);
+        hass.states.set(
+            entity_id.parse().unwrap(),
+            STATE_OFF,
+            HashMap::new(),
+            Context::new(),
+        );
+        // Exercise production registration with a real missing dispatcher.
+        register_python_entity_services(
+            &hass.services,
+            &hass.registries,
+            hass.states.clone(),
+            None,
+        );
+        assert!(hass.services.has_service("light", "turn_on"));
+        with_light_test_api(&hass, temp_dir.path(), async |addr| {
+                let path = "/api/states/light.hall";
+                let (status, before) = light_api_request(addr, "GET", path, "").await;
+                assert_eq!(status, 200);
+                assert_eq!(before["state"], STATE_OFF);
+
+                let (call_status, reply) = light_api_request(
+                    addr,
+                    "POST",
+                    "/api/services/light/turn_on",
+                    r#"{"entity_id":"light.hall"}"#,
+                )
+                .await;
+                let (status, after) = light_api_request(addr, "GET", path, "").await;
+                assert_eq!(status, 200);
+                assert_eq!(
+                    after["state"], STATE_OFF,
+                    "a call without a dispatcher must not publish an observation (HTTP {call_status}: {reply})"
+                );
+                assert_eq!(call_status, 400);
+                assert_eq!(
+                    reply["message"],
+                    "Service call failed: service call failed: light.turn_on for light.hall: dispatcher unavailable"
+                );
+                assert_eq!(before, after, "a command cannot replace the observation");
+
+                // Supply an independent update through the existing state owner.
+                // This fixture does not claim to exercise a provider transport.
+                let report_context = Context::new();
+                hass.states.set(
+                    entity_id.parse().unwrap(),
+                    STATE_ON,
+                    HashMap::new(),
+                    report_context.clone(),
+                );
+                let (status, observed) = light_api_request(addr, "GET", path, "").await;
+                assert_eq!(status, 200);
+                assert_eq!(observed["state"], STATE_ON);
+                assert_eq!(observed["context"]["id"], report_context.id);
+        }).await;
+    }
+
     // =========================================================================
     // handle_entity_service_rust tests
     // =========================================================================
@@ -2256,62 +2376,44 @@ input_boolean:
     }
 
     #[test]
-    fn test_handle_entity_service_rust_toggle_light_on_to_off() {
-        let store = create_state_store_with_entity("light.test", "on", HashMap::new());
+    fn test_handle_entity_service_rust_toggle_switch_on_to_off() {
+        let store = create_state_store_with_entity("switch.test", "on", HashMap::new());
         let result =
-            handle_entity_service_rust(&store, "light.test", "toggle", &json!({}), Context::new());
+            handle_entity_service_rust(&store, "switch.test", "toggle", &json!({}), Context::new());
         assert_eq!(result, Some(true));
+        assert_eq!(store.get("switch.test").unwrap().state, "off");
+    }
+
+    #[test]
+    fn test_handle_entity_service_rust_toggle_switch_off_to_on() {
+        let store = create_state_store_with_entity("switch.test", "off", HashMap::new());
+        let result =
+            handle_entity_service_rust(&store, "switch.test", "toggle", &json!({}), Context::new());
+        assert_eq!(result, Some(true));
+        assert_eq!(store.get("switch.test").unwrap().state, "on");
+    }
+
+    #[test]
+    fn legacy_state_fallback_cannot_publish_light_commands() {
+        let store = create_state_store_with_entity("light.test", "off", HashMap::new());
+        let result =
+            handle_entity_service_rust(&store, "light.test", "turn_on", &json!({}), Context::new());
+        assert_eq!(result, Some(false));
         assert_eq!(store.get("light.test").unwrap().state, "off");
     }
 
     #[test]
-    fn test_handle_entity_service_rust_toggle_light_off_to_on() {
-        let store = create_state_store_with_entity("light.test", "off", HashMap::new());
-        let result =
-            handle_entity_service_rust(&store, "light.test", "toggle", &json!({}), Context::new());
-        assert_eq!(result, Some(true));
-        assert_eq!(store.get("light.test").unwrap().state, "on");
-    }
-
-    #[test]
-    fn test_handle_entity_service_rust_turn_on() {
-        let store = create_state_store_with_entity("light.test", "off", HashMap::new());
-        let result =
-            handle_entity_service_rust(&store, "light.test", "turn_on", &json!({}), Context::new());
-        assert_eq!(result, Some(true));
-        assert_eq!(store.get("light.test").unwrap().state, "on");
-    }
-
-    #[test]
     fn test_handle_entity_service_rust_turn_off() {
-        let store = create_state_store_with_entity("light.test", "on", HashMap::new());
+        let store = create_state_store_with_entity("switch.test", "on", HashMap::new());
         let result = handle_entity_service_rust(
             &store,
-            "light.test",
+            "switch.test",
             "turn_off",
             &json!({}),
             Context::new(),
         );
         assert_eq!(result, Some(true));
-        assert_eq!(store.get("light.test").unwrap().state, "off");
-    }
-
-    #[test]
-    fn test_handle_entity_service_rust_turn_on_with_brightness() {
-        let mut attrs = HashMap::new();
-        attrs.insert("brightness".to_string(), json!(255));
-        let store = create_state_store_with_entity("light.test", "off", attrs);
-        let result = handle_entity_service_rust(
-            &store,
-            "light.test",
-            "turn_on",
-            &json!({"brightness": 128}),
-            Context::new(),
-        );
-        assert_eq!(result, Some(true));
-        let state = store.get("light.test").unwrap();
-        assert_eq!(state.state, "on");
-        assert_eq!(state.attributes.get("brightness"), Some(&json!(128)));
+        assert_eq!(store.get("switch.test").unwrap().state, "off");
     }
 
     #[test]
@@ -2334,7 +2436,7 @@ input_boolean:
         let store = Arc::new(StateStore::new(bus));
         let result = handle_entity_service_rust(
             &store,
-            "light.nonexistent",
+            "switch.nonexistent",
             "toggle",
             &json!({}),
             Context::new(),
@@ -2344,10 +2446,10 @@ input_boolean:
 
     #[test]
     fn test_handle_entity_service_rust_unsupported_service() {
-        let store = create_state_store_with_entity("light.test", "on", HashMap::new());
+        let store = create_state_store_with_entity("switch.test", "on", HashMap::new());
         let result = handle_entity_service_rust(
             &store,
-            "light.test",
+            "switch.test",
             "set_color_temp",
             &json!({}),
             Context::new(),
@@ -2358,22 +2460,21 @@ input_boolean:
     #[test]
     fn test_handle_entity_service_rust_preserves_attributes() {
         let mut attrs = HashMap::new();
-        attrs.insert("friendly_name".to_string(), json!("My Light"));
-        attrs.insert("brightness".to_string(), json!(200));
-        let store = create_state_store_with_entity("light.test", "on", attrs);
+        attrs.insert("friendly_name".to_string(), json!("My Switch"));
+        let store = create_state_store_with_entity("switch.test", "on", attrs);
         let result = handle_entity_service_rust(
             &store,
-            "light.test",
+            "switch.test",
             "turn_off",
             &json!({}),
             Context::new(),
         );
         assert_eq!(result, Some(true));
-        let state = store.get("light.test").unwrap();
+        let state = store.get("switch.test").unwrap();
         assert_eq!(state.state, "off");
         assert_eq!(
             state.attributes.get("friendly_name"),
-            Some(&json!("My Light"))
+            Some(&json!("My Switch"))
         );
     }
 
@@ -2393,12 +2494,12 @@ input_boolean:
 
     #[test]
     fn test_handle_entity_service_rust_propagates_context() {
-        let store = create_state_store_with_entity("light.test", "off", HashMap::new());
+        let store = create_state_store_with_entity("switch.test", "off", HashMap::new());
         let ctx = Context::new();
         let ctx_id = ctx.id.to_string();
-        let result = handle_entity_service_rust(&store, "light.test", "turn_on", &json!({}), ctx);
+        let result = handle_entity_service_rust(&store, "switch.test", "turn_on", &json!({}), ctx);
         assert_eq!(result, Some(true));
-        let state = store.get("light.test").unwrap();
+        let state = store.get("switch.test").unwrap();
         assert_eq!(state.state, "on");
         assert_eq!(
             state.context.id.to_string(),
