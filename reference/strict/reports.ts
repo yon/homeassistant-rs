@@ -22,9 +22,14 @@ export function requireReports(dir: string) {
     runs.add(run);
     assert.equal(run, strict.runs?.[name], `Foreign run: ${name}`);
     // The two preflight probes stop before pytest. A missing endpoint returns no receipt.
-    if (name === 'dependency' || name === 'noBinding') continue;
-    assert.deepEqual(attempt.imports, name === 'caught' ? ['homeassistant'] : [], `Unexpected imports: ${name}`);
-    if (name === 'missing') continue;
+    const preflight = name === 'dependency' || name === 'noBinding';
+    if (!preflight) {
+      assert.deepEqual(attempt.imports, name === 'caught' ? ['homeassistant'] : [], `Unexpected imports: ${name}`);
+    }
+    if (preflight || name === 'missing') {
+      assert(!Object.hasOwn(attempt, 'receipt'), `Unexpected receipt: ${name}`);
+      continue;
+    }
     const artifact = name === 'broken' || name === 'repaired' ? strict.mutant : strict.receipt.artifact;
     const expected = {...strict.receipt, run, artifact, instance:attempt.instance};
     assert.equal(attempt.request, strict.receipt.request, `Foreign request: ${name}`);

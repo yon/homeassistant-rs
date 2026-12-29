@@ -98,6 +98,8 @@ for (const [reason, change, error] of [
   ['reused control ID', {broken: attempt('good')}, 'Duplicate run'],
   ['absent run ID', {missing: {...report.missing, run:undefined}}, 'Missing run'],
   ['omitted control', {noBinding:undefined}, 'Missing run'],
+  ...(['dependency', 'noBinding', 'missing'] as const).map(name =>
+    [`a Rust receipt on ${name}`, {[name]:{...report[name], receipt:report.good.receipt}}, 'Unexpected receipt'] as const),
   ['foreign control receipt', {caught: {...report.caught, receipt: report.good.receipt}}, 'Foreign receipt'],
   ['foreign summary receipt', {receipt:report.broken.receipt}, 'Foreign receipt'],
   ['a complete replacement control', {caught:attempt('foreign', ['homeassistant'])}, 'Foreign run'],
