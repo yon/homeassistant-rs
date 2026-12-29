@@ -37,6 +37,7 @@ These are requirements for the port. The existing embedded Python server and com
 - [GitHub issues](https://github.com/yon/homeassistant-rs/issues) own scope, acceptance, evidence and status. Milestones order delivery. Parent issues own shared contracts. Blocked-by means merge order, never just related work. Check linked PRs and decisions before resuming. Split later outcomes into tasks before coding them. Keep each task in one milestone.
 - Start from the fetched default branch in an isolated worktree. Name the branch `<kind>/<issue>-<slug>`. For a stacked change, start from the blocker and retarget after it merges. Squash through GitHub after review and green checks. Leave merging to the owner.
 - Use imperative commit subjects under 72 characters. Include the agent model and version in a co-author trailer. Update contract and capability links when changing a public boundary. Never weaken a check in the PR it judges.
+- Automatically run the AI-PDLC review on each PR you open or update. Do not wait for a request. Use a fresh reviewer who did not write the change. Fetch the live base and head, check the linked issues and all comments, and verify findings against that revision. Post the findings, evidence and verdict on the PR with the full commit ID. Recheck after each push or base change. A stale verdict, green CI or an agent comment cannot stand in for owner approval.
 
 ## Process
 
