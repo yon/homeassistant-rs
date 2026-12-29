@@ -7,6 +7,16 @@ const decimal = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/u;
 const finiteDecimal = (value: unknown) => typeof value === 'string' && decimal.test(value) && Number.isFinite(Number(value));
 const strings = (value: unknown) => Array.isArray(value) && value.every(item => typeof item === 'string');
 const nullableText = (value: unknown) => value === null || typeof value === 'string';
+const boolean = (value: unknown) => typeof value === 'boolean';
+
+// Check only what was sent. Rust owns the defaults for omitted fields.
+function optionalShape(value: RecordValue, required: string, optional: string, label: string) {
+  shape(value, [required, ...optional.split(' ').filter(key => Object.hasOwn(value, key))].join(' '), label);
+}
+
+function optionalValue(value: RecordValue, key: string, accepts: (field: unknown) => boolean) {
+  return !Object.hasOwn(value, key) || accepts(value[key]);
+}
 
 function tagged(value: unknown, input: boolean) {
   const tag = object(value, 'template value');
@@ -81,26 +91,28 @@ function templateValidator(value: unknown) {
   const validator = object(value, 'template validator');
   switch (validator.kind) {
     case 'enum':
-      shape(validator, 'kind members deprecated on off', 'template enum validator');
-      assert(strings(validator.members) && strings(validator.deprecated) &&
-        nullableText(validator.on) && nullableText(validator.off), 'Invalid template enum validator value');
+      optionalShape(validator, 'kind members', 'deprecated on off', 'template enum validator');
+      assert(strings(validator.members) && optionalValue(validator, 'deprecated', strings) &&
+        optionalValue(validator, 'on', nullableText) && optionalValue(validator, 'off', nullableText),
+        'Invalid template enum validator value');
       break;
     case 'boolean':
-      shape(validator, 'kind as_true as_false', 'template boolean validator');
-      assert(strings(validator.as_true) && strings(validator.as_false), 'Invalid template boolean validator value');
+      optionalShape(validator, 'kind', 'as_true as_false', 'template boolean validator');
+      assert(optionalValue(validator, 'as_true', strings) && optionalValue(validator, 'as_false', strings),
+        'Invalid template boolean validator value');
       break;
     case 'number':
-      shape(validator, 'kind return_type bounds', 'template numeric validator');
+      optionalShape(validator, 'kind return_type', 'bounds', 'template numeric validator');
       assert(validator.return_type === 'float' || validator.return_type === 'int', 'Invalid template number type');
-      numericBounds(validator.bounds);
+      if (Object.hasOwn(validator, 'bounds')) numericBounds(validator.bounds);
       break;
     case 'list_of_strings':
-      shape(validator, 'kind none_on_empty', 'template list validator');
-      assert(typeof validator.none_on_empty === 'boolean', 'Invalid template list validator value');
+      optionalShape(validator, 'kind', 'none_on_empty', 'template list validator');
+      assert(optionalValue(validator, 'none_on_empty', boolean), 'Invalid template list validator value');
       break;
     case 'item_in_list':
-      shape(validator, 'kind items items_attribute stringify_result', 'template membership validator');
-      assert(nullableText(validator.items_attribute) && typeof validator.stringify_result === 'boolean',
+      optionalShape(validator, 'kind items', 'items_attribute stringify_result', 'template membership validator');
+      assert(optionalValue(validator, 'items_attribute', nullableText) && optionalValue(validator, 'stringify_result', boolean),
         'Invalid template membership validator value');
       assert(validator.items === null || Array.isArray(validator.items), 'Invalid template item snapshot');
       if (Array.isArray(validator.items)) validator.items.forEach(inputValue);
@@ -116,8 +128,8 @@ function templateValidator(value: unknown) {
 export function templateArguments(args: RecordValue) {
   switch (args.op) {
     case 'validate': {
-      shape(args, 'op target validator input none_on_unknown_unavailable', 'template validation');
-      assert(typeof args.none_on_unknown_unavailable === 'boolean', 'Invalid template absence flag');
+      optionalShape(args, 'op target validator input', 'none_on_unknown_unavailable', 'template validation');
+      assert(optionalValue(args, 'none_on_unknown_unavailable', boolean), 'Invalid template absence flag');
       inputValue(args.input);
       templateTarget(args.target);
       templateValidator(args.validator);

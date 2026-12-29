@@ -1,0 +1,67 @@
+import { strict as assert } from 'node:assert';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { sha256 } from './evidence';
+import { stockContentSha256 } from './run';
+import { captureStock } from './stock';
+import { type Suite, suiteInfo } from './suites';
+import templatePlan from './template-plan.json';
+import unitPlan from './unit-plan.json';
+
+const plans = { units: unitPlan, template: templatePlan };
+
+function checkRedirect(upstream: string, suite: Suite) {
+  const scratch = mkdtempSync(join(tmpdir(), 'ha-stock-redirect-'));
+  try {
+    const runId = randomUUID();
+    const { target, testDigest } = suiteInfo(suite);
+    const { observations } = captureStock(scratch, upstream, runId, suite);
+    assert.equal(stockContentSha256(observations, runId), plans[suite].stockContentSha256);
+
+    const source = join(scratch, 'stock');
+    const venv = join(scratch, 'stock-env');
+    const python = join(venv, 'bin/python');
+    const env = { PATH: `${venv}/bin:/usr/bin:/bin`, TMPDIR: scratch, UV_OFFLINE: '1' };
+    const probe = (code: string) => execFileSync(python, ['-IB', '-c', code], { cwd: source, env, encoding: 'utf8' }).trim();
+    assert.equal(probe('import orjson, meteorjson; print(orjson is meteorjson)'), 'True');
+
+    // Model a broken install: the redirect distribution still has its metadata,
+    // but Python cannot see its installed startup file. Both real JSON packages remain.
+    const startup = probe('from importlib.metadata import distribution; ' +
+      'print(distribution("meteorjson-orjson").locate_file("meteorjson_orjson_startup.pth"))');
+    renameSync(startup, join(scratch, 'inactive-startup.pth'));
+    assert.equal(probe('import orjson, meteorjson; print(orjson is meteorjson)'), 'False');
+
+    const result = spawnSync(python, ['-IB', '-X', 'importtime', join(import.meta.dir, 'plugin.py'),
+      '--lane', 'stock', '--run-id', randomUUID(), '--root', source, '--', target], {
+      cwd: source, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 300_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    assert.equal(sha256(readFileSync(join(source, target))), testDigest);
+    const records = result.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+    const inventory = records.find(record => record.kind === 'inventory');
+    console.log(`${suite}: approved stock passed; broken redirect exit ${result.status}, collected ${inventory?.cases.length ?? 0}`);
+    assert.notEqual(result.status, 0, `${suite} stock accepted plain orjson`);
+    assert.match(`${result.stderr}\n${result.stdout}`, /Upstream JSON redirect is not active/i);
+    assert(!records.some(record => record.kind !== 'end'), 'Stock emitted test evidence without a verified redirect');
+    assert.doesNotMatch(result.stderr, /^import time:[^\n]*\|\s*homeassistant(?:\.|\s|$)/m);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+const upstream = Bun.argv[2];
+assert(upstream && Bun.argv.length === 3, 'Pass a Git checkout containing the pinned upstream commit');
+const failures: unknown[] = [];
+for (const suite of ['units', 'template'] as const) {
+  try {
+    checkRedirect(upstream, suite);
+  } catch (error) {
+    failures.push(error);
+  }
+}
+if (failures.length) throw new AggregateError(failures, 'Stock JSON redirect checks failed');

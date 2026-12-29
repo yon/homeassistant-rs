@@ -213,3 +213,77 @@ test('a duplicate key in a captured template request cannot earn proof when its 
   }));
   expect(() => verifyCleanBatch(approved, stock, { ...run, exchanges })).toThrow(/duplicate.*op/i);
 });
+
+// The exact approved v1 request and outcome in #134, comment 8191518063.
+const unboundedNumber = {
+  op: 'validate',
+  target: { kind: 'assigned', entity_id: 'test.test', attribute: 'state' },
+  validator: { kind: 'number', return_type: 'int' },
+  input: { value: { kind: 'string', value: '-324.4564' }, display: '-324.4564' },
+};
+const unboundedReply: Result = { ok: { result: { kind: 'int', value: '-324' }, diagnostic: null } };
+
+async function expectUnchangedTemplateArgs(args: Record<string, unknown>, reply: Result = observed) {
+  const peer = harness(reply, reply, [], { args });
+  await relayStrictBatch(plan, peer.launch, () => {});
+  expect(peer.writes.map(line => JSON.parse(line).args)).toStrictEqual([args]);
+}
+
+test('the approved unbounded number request reaches Rust without filling either omitted field', async () => {
+  await expectUnchangedTemplateArgs(unboundedNumber, unboundedReply);
+});
+
+test('the absence flag can be omitted when number bounds are explicitly supplied', async () => {
+  await expectUnchangedTemplateArgs({
+    ...unboundedNumber, validator: { ...unboundedNumber.validator, bounds: { kind: 'unbounded' } },
+  }, unboundedReply);
+});
+
+test('number bounds can be omitted when the absence flag is explicitly supplied', async () => {
+  await expectUnchangedTemplateArgs({ ...unboundedNumber, none_on_unknown_unavailable: false }, unboundedReply);
+});
+
+const membership = { kind: 'item_in_list', items: [request.args.input], items_attribute: 'choices', stringify_result: true };
+const enumFields = { kind: 'enum', members: ['mmmm', 'beer'], deprecated: ['beer'], on: 'mmmm', off: 'beer' };
+const { deprecated: _deprecated, ...withoutDeprecated } = enumFields;
+const { on: _on, ...withoutOn } = enumFields;
+const { off: _off, ...withoutOff } = enumFields;
+
+// Use a canned valid reply here. The assertion is about the request sent on
+// the wire, so it does not credit the fake peer with validator behavior.
+test.each([
+  ['both boolean lists', { kind: 'boolean' }],
+  ['boolean as_true', { kind: 'boolean', as_false: ['no'] }],
+  ['boolean as_false', { kind: 'boolean', as_true: ['yes'] }],
+  ['all enum options', { kind: 'enum', members: enumFields.members }],
+  ['enum deprecated', withoutDeprecated],
+  ['enum on', withoutOn],
+  ['enum off', withoutOff],
+  ['list_of_strings none_on_empty', { kind: 'list_of_strings' }],
+  ['both membership options with a null item snapshot', { kind: 'item_in_list', items: null }],
+  ['item_in_list items_attribute', { kind: membership.kind, items: membership.items, stringify_result: true }],
+  ['item_in_list stringify_result', { kind: membership.kind, items: membership.items, items_attribute: 'choices' }],
+] as const)('%s can stay omitted without changing the supplied fields', async (_name, validator) => {
+  await expectUnchangedTemplateArgs({ ...request.args, validator });
+});
+
+test.each([
+  ['unknown validation field', { ...request.args, unknown: true }, /template validation fields/i],
+  ['unknown boolean field', { ...request.args, validator: { kind: 'boolean', as_true: [], as_false: [], unknown: true } },
+    /template boolean validator fields/i],
+  ['null absence flag', { ...request.args, none_on_unknown_unavailable: null }, /template absence flag/i],
+  ['null boolean list', { ...request.args, validator: { kind: 'boolean', as_true: null, as_false: [] } },
+    /template boolean validator value/i],
+  ['missing enum members', { ...request.args, validator: { kind: 'enum', deprecated: [], on: null, off: null } },
+    /template enum validator fields/i],
+  ['missing numeric return type', { ...request.args, validator: { kind: 'number', bounds: { kind: 'unbounded' } } },
+    /template numeric validator fields/i],
+  ['missing membership snapshot', { ...request.args, validator: { kind: 'item_in_list', items_attribute: null, stringify_result: false } },
+    /template membership validator fields/i],
+  ['incomplete inclusive bounds', { ...numberArguments(1, '2'), validator: { kind: 'number', return_type: 'int', bounds: { kind: 'inclusive', min: 1 } } },
+    /template bounds fields/i],
+] as const)('%s still stops before Rust', async (_name, args, error) => {
+  const peer = harness(observed, observed, [], { args });
+  await expect(relayStrictBatch(plan, peer.launch, () => {})).rejects.toThrow(error);
+  expect(peer.writes).toEqual([]);
+});

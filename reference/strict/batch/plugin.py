@@ -298,6 +298,10 @@ def main() -> int:
                 if find_spec("homeassistant") is not None:
                     raise BoundaryError("Python Core is available in the strict environment")
                 sys.meta_path.insert(0, batch)
+            else:
+                # The installed orjson metadata does not prove the upstream redirect is active.
+                if import_module("orjson") is not import_module("meteorjson"):
+                    raise BoundaryError("Upstream JSON redirect is not active")
             batch.binding = load_binding("template_binding" if options.target == TEMPLATE
                                          else "unit_conversion")
             args = ["-s", "-p", "no:cacheprovider", "--rootdir", str(root)]

@@ -27,24 +27,34 @@ def reply(case, seq, result, **override):
             "seq": seq, "result": result, **override}
 
 
-def command(tmp_path, source, *, lane="strict", path=NODE):
+def command(tmp_path, source, *, lane="strict", path=NODE, stock_redirect=None):
     root = tmp_path / "suite"
     test = root / path
     test.parent.mkdir(parents=True, exist_ok=True)
     test.write_text(dedent(source), encoding="utf-8")
     # Only this test process authorizes the reduced fixture, never the shipped CLI.
     digest = hashlib.sha256(test.read_bytes()).hexdigest()
+    aliases = ""
+    if stock_redirect is not None:
+        # Model the import identities without installing stock packages in this fixture.
+        orjson = "sys.modules['meteorjson']" if stock_redirect else "ModuleType('orjson')"
+        aliases = (
+            "from types import ModuleType; "
+            "sys.modules['meteorjson'] = ModuleType('meteorjson'); "
+            f"sys.modules['orjson'] = {orjson}; "
+        )
     launcher = (
         f"import sys; sys.path.insert(0, {str(PLUGIN.parent)!r}); import plugin; "
         f"plugin.APPROVED_SOURCES = {{**plugin.APPROVED_SOURCES, {NODE!r}: {digest!r}}}; "
+        f"{aliases}"
         "sys.exit(plugin.main())"
     )
     return [sys.executable, "-IB", "-c", launcher, "--lane", lane, "--run-id", RUN,
             "--root", str(root), "--", path], root
 
 
-def run(tmp_path, source, replies=(), *, lane="strict", env=None):
-    args, root = command(tmp_path, source, lane=lane)
+def run(tmp_path, source, replies=(), *, lane="strict", env=None, stock_redirect=None):
+    args, root = command(tmp_path, source, lane=lane, stock_redirect=stock_redirect)
     child = subprocess.run(
         args,
         cwd=root, input="".join(json.dumps(row) + "\n" for row in replies),
@@ -338,7 +348,7 @@ def test_stock_records_only_public_outputs_without_replacing_them(tmp_path):
             assert fn(2) == 42
             with pytest.raises(TypeError, match="stock example"):
                 fn(0)
-        ''', lane="stock")
+        ''', lane="stock", stock_redirect=True)
     assert status == 0
     assert not events(rows, "call")
     assert [(x["op"], x["result"]) for x in events(rows, "trace")] == [
@@ -346,3 +356,12 @@ def test_stock_records_only_public_outputs_without_replacing_them(tmp_path):
         ("units.factory", {"ok": 42}),
         ("units.factory", {"error": {"code": "TypeError", "detail": "stock example"}}),
     ]
+
+
+def test_stock_rejects_a_broken_json_redirect_before_collection(tmp_path):
+    status, rows = run(tmp_path, '''\
+        raise AssertionError("stock fixture must not be collected")
+        ''', lane="stock", stock_redirect=False)
+    assert status == 1
+    assert rows == [{"v": 1, "kind": "end", "run_id": RUN, "status": 1,
+                     "imports": [], "errors": ["Upstream JSON redirect is not active"]}]

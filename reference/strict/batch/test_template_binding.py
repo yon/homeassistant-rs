@@ -1,16 +1,24 @@
 """Red tests for the trusted template-validator wire, with a scripted peer."""
 
+import json
 import logging
 import sys
 from enum import StrEnum
+from io import BytesIO, StringIO
 from types import ModuleType, SimpleNamespace
 
 import pytest
+import template_binding
+from plugin import TEMPLATE, Batch
 from template_binding import BindingError, build_strict_binding, instrument_stock
 
 _PACKAGE = "homeassistant.components.template"
 _VALIDATORS = f"{_PACKAGE}.validators"
 _FIXTURE = "tests.components.template.conftest"
+# Recorded from the pinned assigned enum case with input "mm".
+_ENUM_DIAGNOSTIC = (
+    "Received invalid test state: mm for entity test.test, expected one of mmmm, beer, is, good"
+)
 
 
 def _ok(kind, diagnostic=None, **fields):
@@ -251,6 +259,62 @@ def test_explicit_null_membership_source_and_verbatim_rust_diagnostic(caplog):
         (_PACKAGE, logging.ERROR, message),
     ]
     assert peer.presented == [reply]
+
+
+@pytest.mark.parametrize("emitted", [
+    pytest.param((_ENUM_DIAGNOSTIC,), id="unchanged"),
+    pytest.param((f"{_ENUM_DIAGNOSTIC}.",), id="altered"),
+    pytest.param((), id="dropped"),
+    pytest.param((_ENUM_DIAGNOSTIC, _ENUM_DIAGNOSTIC), id="extra"),
+])
+def test_strict_trace_accounts_for_the_diagnostic_records_pytest_sees(
+    monkeypatch, caplog, tmp_path, emitted,
+):
+    case_id = "diagnostic:1"
+    raw = json.dumps({
+        "v": 1, "kind": "reply", "run_id": "diagnostic", "case_id": case_id,
+        "seq": 1, "result": _ok("null", _ENUM_DIAGNOSTIC),
+    })
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=BytesIO(f"{raw}\n".encode())))
+    wire = StringIO()
+    batch = Batch("strict", "diagnostic", tmp_path, wire, TEMPLATE, None)
+    batch.binding = template_binding
+    batch.active = (case_id, f"{TEMPLATE}::test_enum", "call")
+    modules = build_strict_binding(batch.strict_template_call, invalidate=batch.invalidate).modules
+    validate = modules[_VALIDATORS].strenum(
+        SimpleNamespace(entity_id="test.test"), "state", modules[_FIXTURE].Brewery,
+    )
+
+    if emitted != (_ENUM_DIAGNOSTIC,):
+        logger = logging.getLogger(_PACKAGE)
+        log_error = logger.error
+
+        def change_emission(_message, *_args, **kwargs):
+            for message in emitted:
+                log_error("%s", message, **kwargs)
+
+        monkeypatch.setattr(logger, "error", change_emission)
+
+    error = None
+    try:
+        assert validate("mm") is None
+    except BindingError as caught:
+        error = caught
+
+    rows = [json.loads(line) for line in wire.getvalue().splitlines()]
+    assert [row["op"] for row in rows if row["kind"] == "call"] == ["template.validate"]
+    traces = [row["result"] for row in rows if row["kind"] == "trace"]
+    assert caplog.record_tuples == [(_PACKAGE, logging.ERROR, message) for message in emitted]
+    if len(emitted) > 1:
+        # Even identical records cannot be collapsed into the wire's single diagnostic.
+        assert traces == []
+        assert error is not None and "diagnostic" in str(error).lower()
+        assert batch.errors == [str(error)]
+    else:
+        assert error is None and not batch.errors
+        assert traces == [_ok("null", next(iter(emitted), None))]
+        # The unchanged evidence gate compares the whole raw result to this trace.
+        assert (traces == [json.loads(raw)["result"]]) is (emitted == (_ENUM_DIAGNOSTIC,))
 
 
 def test_list_of_strings_preserves_python_types_and_does_not_stringify_locally():

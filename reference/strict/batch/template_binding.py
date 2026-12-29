@@ -190,10 +190,12 @@ def _present(reply: JsonObject, original=_MISSING,
         value = members[payload]
     else:
         raise BindingError(f"unrepresentable template result: {kind!r}")
-    shown = _observe_value(value, diagnostic, original=original, retain_identity=kind == "input")
-    if diagnostic is not None:
-        _LOG.error("%s", diagnostic)
-    return Presented(value, shown)
+    def show():
+        if diagnostic is not None:
+            _LOG.error("%s", diagnostic)
+        return value
+
+    return _capture_result(show, original=original, retain_identity=kind == "input")
 
 
 def _enum_fields(state_enum, state_on=None, state_off=None, *, deprecated_enums=None):
@@ -376,7 +378,7 @@ class _LogCapture(logging.Handler):
             self.messages.append(record.getMessage())
 
 
-def _stock_result(perform, *, original=_MISSING, retain_identity=False) -> Presented:
+def _capture_result(perform, *, original=_MISSING, retain_identity=False) -> Presented:
     capture = _LogCapture()
     _LOG.addHandler(capture)
     try:
@@ -384,7 +386,7 @@ def _stock_result(perform, *, original=_MISSING, retain_identity=False) -> Prese
     finally:
         _LOG.removeHandler(capture)
     if len(capture.messages) > 1:
-        raise BindingError("multiple stock diagnostics for one template call")
+        raise BindingError("multiple diagnostics for one template call")
     diagnostic = next(iter(capture.messages), None)
     return Presented(value, _observe_value(
         value, diagnostic, original=original, retain_identity=retain_identity,
@@ -410,7 +412,7 @@ def _stock_factory(original, kind, fields_for, observe, active):
             )
             token = active.set(True)
             try:
-                return observe(_OP, args, lambda: _stock_result(
+                return observe(_OP, args, lambda: _capture_result(
                     lambda: convert(value), original=value,
                     retain_identity=kind == "item_in_list" and not fields["stringify_result"],
                 ))
@@ -433,7 +435,7 @@ def _stock_identifier(original, kind, template, observe, active):
         args = _identifier(kind, template, platform, entity_config, *options, **named)
         token = active.set(True)
         try:
-            return observe(_OP, args, lambda: _stock_result(perform))
+            return observe(_OP, args, lambda: _capture_result(perform))
         finally:
             active.reset(token)
 
