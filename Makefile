@@ -235,3 +235,11 @@ $(VENV_STAMP):
 	$(VENV_BIN)/pip install --upgrade pip
 	$(VENV_BIN)/pip install maturin pytest pytest-asyncio aiohttp
 	touch $(VENV_STAMP)
+
+##@ Stock Home Assistant
+
+.PHONY: reference-check
+reference-check: ## Verify the pinned stock HA assertion in a temporary environment
+	rm -f reference-result.json
+	bun test reference/check.test.ts
+	bun reference/check.ts
