@@ -49,7 +49,7 @@ function repository(cwd: string) {
   git("config", "commit.gpgsign", "false");
   git("config", "core.hooksPath", ".githooks");
   for (const path of [
-    ".githooks", "Makefile", "rust-toolchain.toml", ".github/workflows/ci.yml",
+    ".githooks", "scripts/boxington", "Makefile", "rust-toolchain.toml", ".github/workflows/ci.yml",
     "scripts/lint-snapshot.ts", "scripts/lint-alpha.py", "scripts/lint-project.ts", "scripts/lint-requirements.txt",
   ]) {
     cpSync(path, join(cwd, path), { recursive: true });
@@ -66,8 +66,8 @@ function repository(cwd: string) {
   git("add", ".");
   return {
     git, write, commit, cwd,
-    allowCargo: () => rmSync(join(guard, "cargo")),
-    forbidCargo: () => shim(join(guard, "cargo"), reject),
+    allowCargo: () => { for (const name of ["cargo", "mbx"]) rmSync(join(guard, name)); },
+    forbidCargo: () => { for (const name of ["cargo", "mbx"]) shim(join(guard, name), reject); },
   };
 }
 

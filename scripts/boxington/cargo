@@ -1,0 +1,16 @@
+#!/bin/sh
+# Direct builds and subprocesses such as maturin must enter mbx before Cargo.
+set -eu
+if ! binary=$(command -v mbx) && ! binary=$(mise which mbx 2>/dev/null); then
+    echo 'Install Mr. Boxington (mbx) before running Cargo. See README.md.' >&2
+    exit 127
+fi
+# Cargo offline mode alone does not stop mbx from reading a remote cache.
+if [ "${CARGO_NET_OFFLINE:-}" = true ]; then
+    export MBX_REMOTE_URL=''
+fi
+# PATH can contain multiple launchers from mise, Make and the staged snapshot.
+# Pass the actual pinned Cargo so mbx never launches another wrapper.
+CARGO=$(rustup which cargo)
+export CARGO MBX_CARGO_SHIM_MODE=1
+exec "$binary" "$@"

@@ -13,6 +13,7 @@ set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+export PATH="$REPO_ROOT/scripts/boxington:$PATH"
 # Use vendored ha-core submodule instead of separate clone
 HA_CORE_DIR="$REPO_ROOT/vendor/ha-core"
 VENV="$REPO_ROOT/.venv"

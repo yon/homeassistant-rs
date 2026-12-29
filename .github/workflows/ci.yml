@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
@@ -14,10 +17,9 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -25,21 +27,26 @@ jobs:
         with:
           bun-version: "1.5.0"
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - &setup-rust
+        name: Install the pinned workspace toolchain
+        run: make setup-rust
+
+      # Give parallel jobs distinct save keys but share compatible restore prefixes.
+      - &setup-boxington
+        name: Set up Mr Boxington
+        uses: jdx/mr-boxington-action@fa2438baea736deb5fc7c78eb80d1d1625f34bed # v1.10.2
+        with:
+          version: "2.6.1"
+          backend: github
+          github-cache-mode: target
+          incremental: "false"
+          cache-key-suffix: ${{ github.job }}
+
+      - &setup-python
+        name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Prepare lint tools and dependencies
         run: make setup-lint
@@ -50,7 +57,7 @@ jobs:
   test-rust:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - *checkout
 
       - name: Read the pinned Home Assistant revision
         id: core
@@ -59,7 +66,7 @@ jobs:
           echo "revision=$revision" >> "$GITHUB_OUTPUT"
 
       - name: Fetch only the integration metadata for the manifest tests
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: home-assistant/core
           ref: ${{ steps.core.outputs.revision }}
@@ -71,27 +78,12 @@ jobs:
       - name: Require the pinned manifest
         run: test -s vendor/ha-core/homeassistant/generated/integrations.json
 
-      - name: Install the pinned workspace toolchain
-        run: make setup-rust
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+      - *setup-rust
+      - *setup-boxington
+      - *setup-python
 
       - name: Create venv
         run: make setup-venv
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run workspace tests without the Python bridge
         run: make test-rust-workspace
@@ -99,34 +91,22 @@ jobs:
   test-python:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - &checkout-core
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: true
+          persist-credentials: false
 
-      - name: Install the pinned workspace toolchain
-        run: make setup-rust
+      - *setup-rust
+      - *setup-boxington
+      - *setup-python
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-python-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache pip
-        uses: actions/cache@v4
+      - &cache-pip
+        name: Cache pip downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-pip-3.13-${{ github.job }}-${{ hashFiles('Makefile', '.github/workflows/ci.yml', 'vendor/ha-core/pyproject.toml', 'vendor/ha-core/requirements.txt') }}
 
       - name: Install HA core (needed for shim tests)
         run: |
@@ -139,35 +119,14 @@ jobs:
   test-integration:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Install the pinned workspace toolchain
-        run: make setup-rust
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+      - *checkout
+      - *setup-rust
+      - *setup-boxington
+      - *setup-python
+      - *cache-pip
 
       - name: Create venv
         run: make setup-venv
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-integration-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache pip
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-integration-${{ hashFiles('**/Cargo.lock') }}
 
       - name: Run integration tests
         run: make test-integration
@@ -175,34 +134,11 @@ jobs:
   test-ha-compat:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: true
-
-      - name: Install the pinned workspace toolchain
-        run: make setup-rust
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/bin/
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cargo-compat-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cache pip
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-compat-${{ hashFiles('**/Cargo.lock') }}
+      - *checkout-core
+      - *setup-rust
+      - *setup-boxington
+      - *setup-python
+      - *cache-pip
 
       - name: Install HA core dependencies
         run: |

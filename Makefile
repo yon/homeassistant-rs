@@ -2,6 +2,10 @@
 #
 # Run `make help` to see all available targets.
 
+# Keep Cargo subprocesses (including maturin) on the same path as direct builds.
+BOXINGTON := $(CURDIR)/scripts/boxington
+export PATH := $(BOXINGTON):$(PATH)
+
 # Python virtual environment
 # PYTHON_BIN: System Python used to create the venv
 # PYTHON: Python inside the venv (used after venv exists)
@@ -32,11 +36,11 @@ RUN_ENV = PYTHONPATH=$(CURDIR)/crates/ha-py-ext/python:$(SITE_PACKAGES) \
 
 .PHONY: build
 build: ## Build all crates in debug mode
-	cargo build --workspace
+	"$(BOXINGTON)/cargo" build --workspace
 
 .PHONY: build-release
 build-release: ## Build all crates in release mode
-	cargo build --workspace --release
+	"$(BOXINGTON)/cargo" build --workspace --release
 
 .PHONY: build-wheel
 build-wheel: $(VENV_STAMP) ## Build Python wheel (Mode 1: extension)
@@ -50,7 +54,7 @@ build-wheel-debug: $(VENV_STAMP) ## Build Python wheel in debug mode
 
 .PHONY: check
 check: ## Check all crates for errors without building
-	cargo check --workspace
+	"$(BOXINGTON)/cargo" check --workspace
 
 .PHONY: check-all
 check-all: build test-rust lint ## Run ALL checks (build + test + lint)
@@ -58,15 +62,15 @@ check-all: build test-rust lint ## Run ALL checks (build + test + lint)
 
 .PHONY: clippy
 clippy: $(VENV_STAMP) ## Run clippy linter on all crates
-	cargo clippy --workspace --all-targets -- -D warnings
+	"$(BOXINGTON)/cargo" clippy --workspace --all-targets -- -D warnings
 
 .PHONY: fmt
 fmt: ## Format all code with rustfmt
-	cargo fmt --all
+	"$(BOXINGTON)/cargo" fmt --all
 
 .PHONY: fmt-check
 fmt-check: ## Check if code is formatted correctly
-	cargo fmt --all -- --check
+	"$(BOXINGTON)/cargo" fmt --all -- --check
 
 .PHONY: lint
 lint: lint-static fmt-check clippy ## Run all local and CI linters
@@ -91,7 +95,7 @@ lint-static: lint-makefile lint-project ## Check project files without compiling
 
 .PHONY: clean
 clean: ## Remove build artifacts
-	cargo clean
+	"$(BOXINGTON)/cargo" clean
 	@# Remove installed Python extension (ha_core_rs wheel)
 	@if [ -d "$(VENV)/lib" ]; then \
 		rm -rf $(VENV)/lib/python*/site-packages/ha_core_rs* $(VENV)/lib/python*/site-packages/ha_py_bridge* $(VENV)/lib/python*/site-packages/ha_py_ext*; \
@@ -110,11 +114,11 @@ install-dev: $(VENV_STAMP) ## Install Python extension in development mode
 
 .PHONY: run
 run: $(VENV_STAMP) ## Run the Home Assistant server
-	$(RUN_ENV) cargo run --bin homeassistant --features python
+	$(RUN_ENV) "$(BOXINGTON)/cargo" run --bin homeassistant --features python
 
 .PHONY: run-release
 run-release: $(VENV_STAMP) ## Run the Home Assistant server in release mode
-	$(RUN_ENV) cargo run --bin homeassistant --features python --release
+	$(RUN_ENV) "$(BOXINGTON)/cargo" run --bin homeassistant --features python --release
 
 .PHONY: setup
 setup: setup-lint ## Prepare offline lint and enable the Git hook
@@ -126,7 +130,7 @@ setup-lint: setup-rust $(VENV_STAMP) ## Install pinned lint tools and cache Rust
 	@test "$$(bun --version)" = "1.5.0" || { echo "Install Bun 1.5.0"; exit 1; }
 	@$(PYTHON) -m pip install --disable-pip-version-check --no-deps -r scripts/lint-requirements.txt
 	cp scripts/lint-requirements.txt $(VENV)/lint-requirements.txt
-	cargo fetch
+	"$(BOXINGTON)/cargo" fetch
 
 .PHONY: setup-rust
 setup-rust: ## Install the workspace toolchain and components before any build
@@ -134,17 +138,17 @@ setup-rust: ## Install the workspace toolchain and components before any build
 
 .PHONY: watch
 watch: ## Watch for changes and rebuild (requires cargo-watch)
-	cargo watch -x 'build --workspace'
+	"$(BOXINGTON)/cargo" watch -x 'build --workspace'
 
 ##@ Documentation
 
 .PHONY: doc
 doc: ## Generate documentation for all crates
-	cargo doc --workspace --no-deps
+	"$(BOXINGTON)/cargo" doc --workspace --no-deps
 
 .PHONY: doc-open
 doc-open: ## Generate and open documentation in browser
-	cargo doc --workspace --no-deps --open
+	"$(BOXINGTON)/cargo" doc --workspace --no-deps --open
 
 ##@ Help
 
@@ -201,7 +205,7 @@ test-integration: build $(VENV_STAMP) ## Run WebSocket API integration tests (st
 
 .PHONY: test-lint
 test-lint: ## Test lint diagnostics and real Git commits
-	bun test scripts/lint-project.test.ts scripts/pre-commit.test.ts
+	bun test scripts/boxington.test.ts scripts/lint-project.test.ts scripts/pre-commit.test.ts
 
 .PHONY: test-python
 test-python: verify-python ## Run all Python tests (shim + PyO3 extension + bridge)
@@ -213,13 +217,13 @@ test-rust: test-rust-workspace test-rust-bridge ## Run all Rust tests, including
 
 .PHONY: test-rust-bridge
 test-rust-bridge: verify-python ## Run Rust tests that embed Python and need vendored HA
-	$(RUN_ENV) cargo test -p ha-py-bridge --features py_bridge --lib -- --test-threads=1
+	$(RUN_ENV) "$(BOXINGTON)/cargo" test -p ha-py-bridge --features py_bridge --lib -- --test-threads=1
 
 .PHONY: test-rust-workspace
 test-rust-workspace: $(VENV_STAMP) ## Run workspace tests without the Python bridge
-	$(RUN_ENV) cargo test --workspace --exclude ha-py-bridge --exclude ha-py-ext
-	$(RUN_ENV) cargo test -p ha-automation --test compat_test
-	$(RUN_ENV) cargo test -p ha-script --test compat_test
+	$(RUN_ENV) "$(BOXINGTON)/cargo" test --workspace --exclude ha-py-bridge --exclude ha-py-ext
+	$(RUN_ENV) "$(BOXINGTON)/cargo" test -p ha-automation --test compat_test
+	$(RUN_ENV) "$(BOXINGTON)/cargo" test -p ha-script --test compat_test
 
 .PHONY: verify-python
 verify-python: install-dev ## Check the actual extension and shim imports before running mixed tests
@@ -239,11 +243,11 @@ score: ## Run score (0-100) against quality gates
 
 .PHONY: tree
 tree: ## Display dependency tree
-	cargo tree --workspace
+	"$(BOXINGTON)/cargo" tree --workspace
 
 .PHONY: update
 update: ## Update dependencies
-	cargo update
+	"$(BOXINGTON)/cargo" update
 
 # Internal targets (not shown in help)
 

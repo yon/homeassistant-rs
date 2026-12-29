@@ -12,6 +12,26 @@ Run an existing home locally, manage it through APIs and MCP, and keep the offic
 
 Use the [unchanged tests from the pinned HA release](reference/inventory.md) as the primary specification. `make reference-check` validates the state dictionary test on [stock HA](reference/README.md). The first end-to-end demo still needs an independent simulator to show that the light received the command and reported its state.
 
+## Share Rust builds across worktrees
+
+Install [Mr. Boxington](https://mr-boxington.jdx.dev/) once per machine.
+Put `mbx` on PATH or install it with `mise use --global mr-boxington@2.6.1`.
+Run `make setup` in each worktree. Make, the commit hook and Python extension
+builds use the [Cargo launcher](scripts/boxington/cargo). If it cannot find
+`mbx`, install it and retry. No downloads occur in the hook.
+
+For direct commands use `scripts/boxington/cargo check -p ha-core`. For plain
+`cargo` in terminals and editors, enable the [mise Rust option](https://mr-boxington.jdx.dev/setup.html)
+`mr_boxington = true` and activate mise in that environment. Cargo's
+`rustc-wrapper` setting cannot replace this step. Run `mbx doctor` to diagnose
+setup. Repeat a check in a fresh worktree and inspect the cache hits or copied
+build units. Keep separate target directories. Never share one writable target
+across branches. Use `mbx gc --dry-run` to inspect cleanup before pruning.
+
+CI uses the pinned action with GitHub's cache for Rust jobs. The isolated
+assertion builds use a checksum-verified copy inside Docker. They never mount
+host caches or share writable storage with stock HA or another candidate.
+
 ## Explore the current prototype
 
 Use a disposable environment with synthetic users and devices. The prototype has incomplete authentication and may write storage or contact devices. Keep it off public networks and away from a live home.
@@ -25,7 +45,7 @@ make check
 make build
 ```
 
-Install rustup, Bun 1.5.0 and Python 3.13 before setup. Run `make setup` once per checkout and again when tool pins or dependencies change. It installs [the workspace Rust toolchain](rust-toolchain.toml) and lint tools, caches Rust dependencies and enables the hook.
+Install [Mr. Boxington](#share-rust-builds-across-worktrees), rustup, Bun 1.5.0 and Python 3.13 before setup. Run `make setup` once per checkout and again when tool pins or dependencies change. It installs [the workspace Rust toolchain](rust-toolchain.toml) and lint tools, caches Rust dependencies and enables the hook.
 
 Before each commit, Git checks a temporary copy of the staged files offline. An unstaged fix does not count. Markdown-only commits skip Rust formatting and Clippy. Required CI runs the full lint suite and hook tests even if someone skips the hook. Run `make lint test-lint` to reproduce those checks locally.
 
