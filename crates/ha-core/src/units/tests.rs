@@ -162,4 +162,124 @@ fn ratio_direction_and_floored_log_are_not_conversion_multipliers() {
     assert_eq!(family.floored_log_ratio(Some("mm"), Some("m")), Ok(3));
     assert_eq!(family.floored_log_ratio(Some("m"), Some("mm")), Ok(0));
     assert_eq!(family.floored_log_ratio(Some("cm"), Some("in")), Ok(0));
+    assert_eq!(family.floored_log_ratio(Some("cm"), Some("yd")), Ok(1));
+}
+
+// Test-only observation of the unmodified pinned stock test at test_all_converters.
+// The fixture contains catalog metadata, never conversion results or factors.
+#[derive(serde::Deserialize)]
+struct StockCatalog {
+    converters: Vec<StockConverter>,
+    enums: Vec<StockEnum>,
+}
+
+#[derive(serde::Deserialize)]
+struct StockConverter(String, String, Vec<Option<String>>);
+
+#[derive(serde::Deserialize)]
+struct StockEnum(String, Vec<(String, String)>);
+
+fn stock_catalog() -> StockCatalog {
+    serde_json::from_str(include_str!("stock_catalog.json")).unwrap()
+}
+
+#[test]
+fn every_converter_class_round_trips_both_stock_names() {
+    use std::collections::BTreeSet;
+
+    let stock = stock_catalog();
+    let actual = UnitFamily::ALL
+        .iter()
+        .map(|family| (family.converter_class(), family.as_str()))
+        .collect::<BTreeSet<_>>();
+    let expected = stock
+        .converters
+        .iter()
+        .map(|StockConverter(class, name, _)| (class.as_str(), name.as_str()))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected);
+    assert_eq!(UnitFamily::ALL.len(), stock.converters.len());
+    for StockConverter(class, name, _) in &stock.converters {
+        let by_class = UnitFamily::from_converter_class(class).unwrap();
+        assert_eq!(by_class.converter_class(), class);
+        assert_eq!(by_class.as_str(), name);
+        assert_eq!(name.parse::<UnitFamily>().unwrap(), by_class);
+    }
+    assert!(UnitFamily::from_converter_class("area").is_err());
+}
+
+#[test]
+fn every_converter_advertises_exactly_its_stock_labels() {
+    for StockConverter(class, family, labels) in stock_catalog().converters {
+        let family = family.parse::<UnitFamily>().unwrap();
+        let mut actual = family.valid_units().to_vec();
+        let mut expected = labels.iter().map(Option::as_deref).collect::<Vec<_>>();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{class}");
+    }
+    assert!(UnitFamily::UnitlessRatio.valid_units().contains(&None));
+}
+
+#[test]
+fn catalog_exposes_pinned_enum_group_and_member_names_with_exact_values() {
+    use std::collections::BTreeMap;
+
+    let stock = stock_catalog();
+    let groups = super::enum_catalog();
+    let actual = groups
+        .iter()
+        .map(|group| (group.name, group.members))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(groups.len(), stock.enums.len());
+    assert_eq!(actual.len(), stock.enums.len());
+    for StockEnum(name, members) in &stock.enums {
+        let actual_members = actual[name.as_str()];
+        let actual = actual_members
+            .iter()
+            .map(|member| (member.name, member.value))
+            .collect::<BTreeMap<_, _>>();
+        let expected = members
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(actual_members.len(), members.len(), "{name}");
+        assert_eq!(actual, expected, "{name}");
+    }
+}
+
+#[test]
+fn speed_conversion_names_the_target_when_the_source_is_invalid() {
+    let family = UnitFamily::Speed;
+    let conversion_error = family.conversion(Some("bob"), Some("m/s")).unwrap_err();
+    assert_eq!(
+        conversion_error,
+        ConversionError::UnrecognizedUnit {
+            family,
+            unit: Some("m/s".into())
+        }
+    );
+    assert_eq!(
+        conversion_error.to_string(),
+        "m/s is not a recognized speed unit."
+    );
+    let ratio_error = family.unit_ratio(Some("bob"), Some("m/s")).unwrap_err();
+    assert_eq!(
+        ratio_error,
+        ConversionError::UnrecognizedUnit {
+            family,
+            unit: Some("bob".into())
+        }
+    );
+}
+
+#[test]
+fn negative_beaufort_force_is_a_typed_error() {
+    let conversion = UnitFamily::Speed
+        .conversion(Some("Beaufort"), Some("m/s"))
+        .unwrap();
+    assert_eq!(
+        conversion.apply(-1.0),
+        Err(ConversionError::InvalidBeaufort)
+    );
 }

@@ -40,6 +40,25 @@ pub enum UnitFamily {
     VolumeFlowRate,
 }
 
+/// One named member of a Home Assistant unit enum.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EnumMember {
+    pub name: &'static str,
+    pub value: &'static str,
+}
+
+/// A named Home Assistant unit enum and its members.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct EnumGroup {
+    pub name: &'static str,
+    pub members: &'static [EnumMember],
+}
+
+/// The named unit constants used by the pinned Home Assistant conversion suite.
+pub fn enum_catalog() -> &'static [EnumGroup] {
+    todo!("unit conversion pending independent red review")
+}
+
 /// A family name not recognized by Home Assistant's converter catalog.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[error("unknown unit family {0:?}")]
@@ -60,6 +79,50 @@ pub enum ConversionError {
 }
 
 impl UnitFamily {
+    /// All supported converter families, each appearing once.
+    pub const ALL: &'static [Self] = &[
+        Self::ApparentPower,
+        Self::Area,
+        Self::BloodGlucoseConcentration,
+        Self::CarbonMonoxide,
+        Self::Conductivity,
+        Self::DataRate,
+        Self::Distance,
+        Self::Duration,
+        Self::ElectricCurrent,
+        Self::Energy,
+        Self::EnergyDistance,
+        Self::Frequency,
+        Self::Information,
+        Self::Mass,
+        Self::MassVolumeConcentration,
+        Self::NitrogenDioxide,
+        Self::NitrogenMonoxide,
+        Self::Ozone,
+        Self::Power,
+        Self::Pressure,
+        Self::RadiationConcentration,
+        Self::ReactiveEnergy,
+        Self::ReactivePower,
+        Self::Speed,
+        Self::SulphurDioxide,
+        Self::Temperature,
+        Self::TemperatureDelta,
+        Self::UnitlessRatio,
+        Self::Voltage,
+        Self::Volume,
+        Self::VolumeFlowRate,
+    ];
+
+    /// The Home Assistant converter class name, such as `AreaConverter`.
+    pub fn converter_class(self) -> &'static str {
+        todo!("unit conversion pending independent red review")
+    }
+
+    /// Look up a converter by its exact Home Assistant class name.
+    pub fn from_converter_class(_name: &str) -> Result<Self, UnknownFamily> {
+        todo!("unit conversion pending independent red review")
+    }
     /// The exact Home Assistant `UNIT_CLASS` name.
     pub fn as_str(self) -> &'static str {
         todo!("unit conversion pending independent red review")
