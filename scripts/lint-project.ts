@@ -66,16 +66,58 @@ const findings: Diagnostic[] = [
     .map(item => ({ ...item, file: relative(process.cwd(), item.file), rule: `SC${item.code}` })),
 ];
 
+// Python's tokenizer distinguishes nested blocks from keywords inside strings
+// and comments. Positions locate Ruff findings but never enter the key.
+function handlerContexts(file: string): Map<number, string> {
+  const contexts = new Map<number, string>();
+  const scopes: string[] = [];
+  const tries: number[] = [];
+  const tokens: string[] = [];
+  let definition = "";
+  const output = run(`${bin}/python`, ["-I", "-m", "tokenize", file]);
+  for (const row of output.trimEnd().split("\n")) {
+    const match = /^(\d+),\d+-\d+,\d+:\s+(\w+)\s+(.+?)\s*$/.exec(row);
+    if (!match) throw new Error(`Unexpected token in ${file}: ${row}`);
+    const [, line, kind, value] = match;
+    if (kind === "COMMENT" || kind === "NL") continue;
+    if (kind === "INDENT") {
+      scopes.push(definition);
+    } else if (kind === "DEDENT") {
+      tries.length = scopes.length;
+      scopes.pop();
+    }
+    if (tokens.at(-1) === "NEWLINE") definition = "";
+    if (kind === "NAME") {
+      if (value === "'def'" || value === "'class'") definition = value;
+      else if (definition === "'def'" || definition === "'class'") definition += value;
+      if (value === "'try'") tries[scopes.length] = tokens.length;
+      if (value === "'except'") {
+        const start = tries[scopes.length];
+        if (start === undefined) throw new Error(`No try for ${file}:${line}`);
+        contexts.set(Number(line), JSON.stringify([scopes.filter(Boolean), tokens.slice(start)]));
+      }
+    }
+    tokens.push(kind === "NEWLINE" ? kind : `${kind}:${value}`);
+  }
+  return contexts;
+}
+
 // Match individual findings, not line numbers or a file-wide allowance. Keep
 // duplicate keys: a second occurrence is a new finding. Delete fixed entries.
 const remaining = readFileSync(baseline, "utf8").split("\n").filter(Boolean);
 const sources = new Map<string, string[]>();
+const handlers = new Map<string, Map<number, string>>();
 let failed = false;
 for (const { file, line, column, rule, message } of findings) {
   const lines = sources.get(file) ?? readFileSync(file, "utf8").split(/\r?\n/);
   sources.set(file, lines);
-  // Bare except clauses look identical. Include the handler's first line too.
-  const source = lines.slice(line - 1, rule === "E722" ? line + 1 : line).join("\n");
+  let source = lines[line - 1];
+  if (rule === "E722") {
+    if (!handlers.has(file)) handlers.set(file, handlerContexts(file));
+    const context = handlers.get(file)?.get(line);
+    if (!context) throw new Error(`Missing handler context for ${file}:${line}`);
+    source = `${context}\n${source}\n${lines[line]}`;
+  }
   const fingerprint = createHash("sha256").update(`${message}\0${source}`).digest("hex").slice(0, 16);
   const key = `${file} ${rule} ${fingerprint}`;
   const index = remaining.indexOf(key);

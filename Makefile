@@ -82,6 +82,7 @@ lint-makefile: ## Check Makefile targets are alphabetized within sections
 .PHONY: lint-project
 lint-project: $(VENV_STAMP) ## Check first-party Markdown, Python, workflows, shell, TypeScript and ordering
 	@$(PYTHON) -m pip install --quiet --disable-pip-version-check --no-deps -r scripts/lint-requirements.txt
+	@bun test scripts/lint-project.test.ts
 	@bun scripts/lint-project.ts "$(VENV_BIN)"
 
 ##@ Development
