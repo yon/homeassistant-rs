@@ -1,6 +1,6 @@
 use super::{
-    Conversion, ConversionError, ConvertedReading, Reading, SpeedUnit, TemperatureDeltaUnit,
-    TemperatureUnit, UnitFamily,
+    Conversion, ConversionError, ConvertedReading, InformationUnit, Reading, SpeedUnit,
+    TemperatureDeltaUnit, TemperatureUnit, UnitFamily,
 };
 
 fn close(actual: f64, expected: f64) {
@@ -20,6 +20,41 @@ fn convert(family: UnitFamily, from: &str, to: &str, value: f64) -> f64 {
         .unwrap()
         .apply(reading(value))
         .unwrap()
+}
+
+#[test]
+fn typed_same_unit_is_identity() {
+    let plan = Conversion::for_units(InformationUnit::Bits, InformationUnit::Bits);
+    assert!(plan.is_identity());
+}
+
+#[test]
+fn dynamic_equal_labels_are_identity_even_when_unlisted() {
+    let family = UnitFamily::Information;
+    for label in ["bit", "unlisted"] {
+        let plan = family.conversion(Some(label), Some(label)).unwrap();
+        assert!(plan.is_identity(), "{label}");
+    }
+}
+
+#[test]
+fn distinct_binary_unit_plans_use_arithmetic() {
+    let typed = Conversion::for_units(InformationUnit::Bits, InformationUnit::Zebibytes);
+    let dynamic = UnitFamily::Information
+        .conversion(Some("bit"), Some("ZiB"))
+        .unwrap();
+    assert!(!typed.is_identity());
+    assert!(!dynamic.is_identity());
+}
+
+#[test]
+fn distinct_units_with_the_same_ratio_still_use_arithmetic() {
+    let typed = Conversion::for_units(TemperatureDeltaUnit::Celsius, TemperatureDeltaUnit::Kelvin);
+    let family = UnitFamily::TemperatureDelta;
+    assert_eq!(family.unit_ratio(Some("°C"), Some("K")), Ok(1.0));
+    let dynamic = family.conversion(Some("°C"), Some("K")).unwrap();
+    assert!(!typed.is_identity());
+    assert!(!dynamic.is_identity());
 }
 
 #[test]

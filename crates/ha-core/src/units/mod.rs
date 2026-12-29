@@ -117,6 +117,11 @@ impl Conversion {
         }
     }
 
+    /// Return whether the selected plan preserves the original numeric kind.
+    pub fn is_identity(&self) -> bool {
+        matches!(self.0, Formula::Identity)
+    }
+
     /// Convert a checked reading and retain its numeric kind for identity.
     pub fn apply_exact(self, reading: Reading) -> Result<ConvertedReading, ConversionError> {
         let value = || reading.value();
