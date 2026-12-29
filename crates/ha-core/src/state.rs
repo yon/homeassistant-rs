@@ -6,8 +6,20 @@ use std::collections::HashMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use thiserror::Error;
 
-use crate::{Context, EntityId};
+use crate::{Context, EntityId, EntityIdError};
+
+/// A dictionary could not be restored as a State.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum StateFromDictError {
+    #[error("expected a state dictionary")]
+    NotObject,
+    #[error("invalid state dictionary field {0}")]
+    InvalidField(&'static str),
+    #[error(transparent)]
+    InvalidEntityId(#[from] EntityIdError),
+}
 
 /// Represents the state of an entity at a point in time
 ///
@@ -51,6 +63,86 @@ impl State {
     /// Home Assistant's State dictionary with explicit UTC offsets.
     pub fn as_dict(&self) -> Value {
         self.dictionary("+00:00")
+    }
+
+    /// Restore a UTC State dictionary using caller-supplied defaults.
+    ///
+    /// Null and dictionaries missing either required key return no State.
+    /// Missing timestamps default in order: reported to `now`, updated to
+    /// reported, and changed to updated. A missing or empty context ID uses
+    /// `default_context_id`. Unknown keys are ignored.
+    ///
+    /// # Errors
+    /// Returns a typed error for an invalid entity ID or malformed dictionary
+    /// fields. Timestamp strings must use a UTC offset.
+    pub fn from_dict(
+        dictionary: &Value,
+        now: DateTime<Utc>,
+        default_context_id: &str,
+    ) -> Result<Option<Self>, StateFromDictError> {
+        if dictionary.is_null() {
+            return Ok(None);
+        }
+        let dictionary = dictionary
+            .as_object()
+            .ok_or(StateFromDictError::NotObject)?;
+        let (Some(entity_id), Some(state)) = (dictionary.get("entity_id"), dictionary.get("state"))
+        else {
+            return Ok(None);
+        };
+        let entity_id = entity_id
+            .as_str()
+            .ok_or(StateFromDictError::InvalidField("entity_id"))?
+            .parse()?;
+        let state = state
+            .as_str()
+            .ok_or(StateFromDictError::InvalidField("state"))?
+            .to_owned();
+        let attributes =
+            optional_dict_field(dictionary.get("attributes"), "attributes", Value::as_object)?
+                .map_or_else(HashMap::new, |attributes| {
+                    attributes
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                });
+
+        let timestamp = |key| {
+            optional_dict_field(dictionary.get(key), key, |value| {
+                let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+                (time.offset().local_minus_utc() == 0).then(|| time.with_timezone(&Utc))
+            })
+        };
+        let last_reported = timestamp("last_reported")?.unwrap_or(now);
+        let last_updated = timestamp("last_updated")?.unwrap_or(last_reported);
+        let last_changed = timestamp("last_changed")?.unwrap_or(last_updated);
+
+        let context = optional_dict_field(dictionary.get("context"), "context", Value::as_object)?;
+        let context_string = |key, field| {
+            optional_dict_field(
+                context.and_then(|context| context.get(key)),
+                field,
+                Value::as_str,
+            )
+        };
+        let context = Context {
+            id: context_string("id", "context.id")?
+                .filter(|id| !id.is_empty())
+                .unwrap_or(default_context_id)
+                .to_owned(),
+            parent_id: context_string("parent_id", "context.parent_id")?.map(str::to_owned),
+            user_id: context_string("user_id", "context.user_id")?.map(str::to_owned),
+        };
+
+        Ok(Some(Self {
+            entity_id,
+            state,
+            attributes,
+            last_changed,
+            last_updated,
+            last_reported: Some(last_reported),
+            context,
+        }))
     }
 
     /// Preserve the clock readings of a state supplied without a time zone.
@@ -146,6 +238,19 @@ impl State {
     }
 }
 
+fn optional_dict_field<'a, T>(
+    value: Option<&'a Value>,
+    field: &'static str,
+    parse: impl FnOnce(&'a Value) -> Option<T>,
+) -> Result<Option<T>, StateFromDictError> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => parse(value)
+            .map(Some)
+            .ok_or(StateFromDictError::InvalidField(field)),
+    }
+}
+
 impl PartialEq for State {
     fn eq(&self, other: &Self) -> bool {
         // Two states are equal if they have the same entity_id, state value, and attributes
@@ -223,6 +328,143 @@ mod tests {
         assert_eq!(dict["last_reported"], "1984-12-08T12:00:02.000001+00:00");
         assert_eq!(dict["context"]["parent_id"], "parent");
         assert_eq!(dict["context"]["user_id"], "user");
+    }
+
+    // Fixed caller inputs, deliberately distinct from the supplied state data.
+    fn restore(dictionary: &Value) -> Result<Option<State>, StateFromDictError> {
+        State::from_dict(
+            dictionary,
+            "2026-12-28T12:30:00Z".parse().unwrap(),
+            "default-context",
+        )
+    }
+
+    #[test]
+    fn restore_preserves_the_complete_utc_dictionary() {
+        // The pinned dictionary conversion cases, with distinct timestamps to catch swaps.
+        let mut original = sample();
+        original.last_updated = "1984-12-08T12:00:01.123Z".parse().unwrap();
+        original.last_reported = Some("1984-12-08T12:00:02.000001Z".parse().unwrap());
+        original.context = Context {
+            id: "id".into(),
+            parent_id: Some("parent".into()),
+            user_id: Some("user".into()),
+        };
+        let dictionary = original.as_dict();
+        let restored = restore(&dictionary).unwrap().unwrap();
+        assert_eq!(restored.as_dict(), dictionary);
+    }
+
+    #[test]
+    fn restore_round_trips_a_context_id_with_null_parent_and_user() {
+        let dictionary = sample().as_dict();
+        assert_eq!(
+            dictionary["context"],
+            json!({"id": "01H0D6K3RFJAYAV2093ZW30PCW", "parent_id": null, "user_id": null})
+        );
+        let restored = restore(&dictionary).unwrap().unwrap();
+        assert_eq!(restored.as_dict(), dictionary);
+    }
+
+    #[test]
+    fn restore_returns_no_state_for_null_or_missing_required_keys() {
+        for dictionary in [
+            Value::Null,
+            json!({"state": "yes"}),
+            json!({"entity_id": "yes"}),
+        ] {
+            assert!(restore(&dictionary).unwrap().is_none(), "{dictionary}");
+        }
+    }
+
+    #[test]
+    fn restore_keeps_partial_context_id_and_ignores_unknown_keys() {
+        let restored = restore(&json!({
+            "entity_id": "light.kitchen",
+            "state": "on",
+            "context": {"id": "123", "non-existing": "crash"},
+        }))
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            restored.as_dict()["context"],
+            json!({"id": "123", "parent_id": null, "user_id": null})
+        );
+    }
+
+    #[test]
+    fn restore_uses_the_explicit_clock_and_context_id_when_omitted() {
+        let dictionary = json!({"entity_id": "light.kitchen", "state": "on"});
+        for (now, context_id) in [
+            ("2026-12-28T12:30:00+00:00", "default-context"),
+            ("2026-12-28T12:31:00+00:00", "another-context"),
+        ] {
+            let restored = State::from_dict(&dictionary, now.parse().unwrap(), context_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                restored.as_dict(),
+                json!({
+                    "entity_id": "light.kitchen",
+                    "state": "on",
+                    "attributes": {},
+                    "last_changed": now,
+                    "last_updated": now,
+                    "last_reported": now,
+                    "context": {"id": context_id, "parent_id": null, "user_id": null},
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn restore_with_only_updated_defaults_reported_to_clock_and_changed_to_updated() {
+        let updated = "1984-12-08T11:00:00+00:00";
+        let now = "2026-12-28T12:30:00+00:00";
+        let dictionary = json!({
+            "entity_id": "light.kitchen",
+            "state": "on",
+            "last_updated": updated,
+        });
+        let restored = State::from_dict(&dictionary, now.parse().unwrap(), "default-context")
+            .unwrap()
+            .unwrap()
+            .as_dict();
+        assert_eq!(restored["last_reported"], now);
+        assert_eq!(restored["last_updated"], updated);
+        assert_eq!(restored["last_changed"], updated);
+    }
+
+    #[test]
+    fn restore_defaults_updated_to_reported_and_changed_to_updated() {
+        let mut dictionary = json!({
+            "entity_id": "light.kitchen",
+            "state": "on",
+            "last_reported": "1984-12-08T12:00:00+00:00",
+        });
+        let restored = restore(&dictionary).unwrap().unwrap().as_dict();
+        assert_eq!(restored["last_updated"], "1984-12-08T12:00:00+00:00");
+        assert_eq!(restored["last_changed"], "1984-12-08T12:00:00+00:00");
+
+        dictionary["last_updated"] = json!("1984-12-08T11:00:00+00:00");
+        let restored = restore(&dictionary).unwrap().unwrap().as_dict();
+        assert_eq!(restored["last_changed"], "1984-12-08T11:00:00+00:00");
+    }
+
+    #[test]
+    fn restore_rejects_malformed_required_fields_with_typed_errors() {
+        assert_eq!(
+            restore(&json!({"entity_id": 42, "state": "on"})).unwrap_err(),
+            StateFromDictError::InvalidField("entity_id")
+        );
+        assert_eq!(
+            restore(&json!({"entity_id": "invalid", "state": "on"})).unwrap_err(),
+            StateFromDictError::InvalidEntityId(EntityIdError::InvalidFormat)
+        );
+        assert_eq!(
+            restore(&json!({"entity_id": "light.kitchen", "state": 42})).unwrap_err(),
+            StateFromDictError::InvalidField("state")
+        );
     }
 
     #[test]

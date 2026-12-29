@@ -14,7 +14,7 @@ pub use context::Context;
 pub use entity_id::{EntityId, EntityIdError};
 pub use event::{Event, EventData, EventType};
 pub use service_call::{ServiceCall, SupportsResponse};
-pub use state::State;
+pub use state::{State, StateFromDictError};
 
 /// Maximum length for a state value (matches Python HA)
 pub const MAX_STATE_LENGTH: usize = 255;
