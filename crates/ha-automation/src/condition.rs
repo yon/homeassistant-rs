@@ -4,11 +4,13 @@
 //! All conditions must evaluate to true for actions to execute.
 
 use chrono::{NaiveTime, Weekday};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::time::Duration;
 use thiserror::Error;
 
 use crate::trigger::{EntityIdSpec, NumericValue, StateMatch};
+
+pub mod config;
 
 /// Condition errors
 #[derive(Debug, Error)]
@@ -24,6 +26,12 @@ pub enum ConditionError {
 
     #[error("Invalid state value: {0}")]
     InvalidState(String),
+
+    #[error("No native evaluator for device condition in domain {0}")]
+    UnsupportedDevice(String),
+
+    #[error("The native evaluator does not support state duration")]
+    UnsupportedStateDuration,
 }
 
 /// Result type for condition operations
@@ -223,7 +231,26 @@ pub struct OrCondition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotCondition {
     /// Condition to negate
+    #[serde(
+        rename = "conditions",
+        serialize_with = "serialize_negated",
+        deserialize_with = "deserialize_negated"
+    )]
     pub condition: Box<Condition>,
+}
+
+fn serialize_negated<S: Serializer>(
+    condition: &Condition,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    [condition].serialize(serializer)
+}
+
+fn deserialize_negated<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<Condition>, D::Error> {
+    let [condition] = <[Box<Condition>; 1]>::deserialize(deserializer)?;
+    Ok(condition)
 }
 
 /// Device condition - integration-specific
@@ -235,12 +262,9 @@ pub struct DeviceCondition {
     /// Integration domain
     pub domain: String,
 
-    /// Condition type (integration-specific)
-    pub r#type: String,
-
-    /// Additional data
+    /// Integration-owned options, including its condition type if supplied.
     #[serde(flatten)]
-    pub data: serde_json::Value,
+    pub data: serde_json::Map<String, serde_json::Value>,
 }
 
 // --- Supporting types ---

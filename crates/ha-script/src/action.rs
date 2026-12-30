@@ -4,6 +4,8 @@
 //! task like calling a service, waiting, or evaluating conditions.
 
 use ha_automation::{Condition, Trigger};
+
+pub mod config;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -312,7 +314,10 @@ pub enum ChooseConditions {
     /// Template string shorthand
     Template(String),
     /// List of conditions
-    List(Vec<Condition>),
+    List(
+        #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
+        Vec<Condition>,
+    ),
 }
 
 impl Default for ChooseConditions {
@@ -360,7 +365,7 @@ pub struct RepeatAction {
 
 /// Repeat configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum RepeatConfig {
     /// Count-based repeat
     Count {
@@ -374,11 +379,13 @@ pub enum RepeatConfig {
     },
     /// While repeat
     While {
+        #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
         r#while: Vec<Condition>,
         sequence: Vec<serde_json::Value>,
     },
     /// Until repeat
     Until {
+        #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
         until: Vec<Condition>,
         sequence: Vec<serde_json::Value>,
     },

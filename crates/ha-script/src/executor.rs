@@ -249,8 +249,8 @@ impl ScriptExecutor {
                 trace!("Executing action {}: {:?}", i, action_value);
 
                 // Parse action
-                let action: Action = serde_json::from_value(action_value.clone())
-                    .map_err(|e| ScriptExecutorError::InvalidAction(e.to_string()))?;
+                let action = crate::action::config::executable_action(action_value)
+                    .map_err(ScriptExecutorError::InvalidAction)?;
 
                 // Execute based on action type
                 match self.execute_action(&action, ctx).await {

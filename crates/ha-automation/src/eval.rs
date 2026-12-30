@@ -155,6 +155,9 @@ impl ConditionEvaluator {
     // --- Individual condition evaluators ---
 
     fn eval_state(&self, condition: &StateCondition, _ctx: &EvalContext) -> ConditionResult<bool> {
+        if condition.r#for.is_some() {
+            return Err(ConditionError::UnsupportedStateDuration);
+        }
         let entity_ids = condition.entity_id.ids();
         debug!(
             ?entity_ids,
@@ -471,15 +474,7 @@ impl ConditionEvaluator {
         condition: &DeviceCondition,
         _ctx: &EvalContext,
     ) -> ConditionResult<bool> {
-        // Device conditions are integration-specific and require the integration
-        // to provide an evaluator. For now, log a warning and return true.
-        debug!(
-            device_id = %condition.device_id,
-            domain = %condition.domain,
-            r#type = %condition.r#type,
-            "Device conditions not yet implemented, returning true"
-        );
-        Ok(true)
+        Err(ConditionError::UnsupportedDevice(condition.domain.clone()))
     }
 
     // --- Helper methods ---
@@ -643,6 +638,27 @@ mod tests {
 
         let ctx = EvalContext::new();
         assert!(evaluator.evaluate(&condition, &ctx).unwrap());
+    }
+
+    #[test]
+    fn direct_evaluation_rejects_a_state_duration_it_cannot_enforce() {
+        let (evaluator, states) = make_test_evaluator();
+        set_state(&states, "light.a", "on", HashMap::new());
+        let context = EvalContext::new();
+        let plain = serde_json::json!({"condition":"state","entity_id":"light.a","state":"on"});
+        let immediate: Condition = serde_json::from_value(plain.clone()).unwrap();
+        assert!(evaluator.evaluate(&immediate, &context).unwrap());
+
+        // The legacy evaluator wrapper decodes this same executable type directly.
+        let mut timed = plain;
+        timed["for"] = serde_json::json!("00:00:01");
+        let timed: Condition = serde_json::from_value(timed).unwrap();
+        assert!(matches!(&timed, Condition::State(state) if state.r#for.is_some()));
+        let result = evaluator.evaluate(&timed, &context);
+        assert!(
+            matches!(&result, Err(error) if error.to_string().contains("state duration")),
+            "matched state with an unenforced duration: {result:?}"
+        );
     }
 
     #[test]
