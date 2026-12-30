@@ -1,6 +1,9 @@
-use super::{ConfigError, PathPart, Report, TemplateSource};
-use crate::condition::{Condition, DeviceCondition, StateCondition, TemplateCondition};
-use crate::trigger::EntityIdSpec;
+use super::{ConditionStep, ConfigError, PathPart, Report, TemplateSource};
+use crate::condition::{
+    Condition, DeviceCondition, NumericStateCondition, StateCondition, TemplateCondition,
+};
+use crate::trigger::{EntityIdSpec, NumericValue};
+use ha_core::EntityId;
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy)]
@@ -54,13 +57,106 @@ pub(super) enum MatchMode {
 pub(super) struct CheckedState {
     pub(super) state: StateCondition,
     pub(super) mode: MatchMode,
+    pub(super) timing: StateTiming,
     pub(super) unresolved_registry_ids: bool,
     pub(super) explicit_regex: bool,
 }
 
 #[derive(Debug)]
+pub(super) enum StateTiming {
+    Immediate,
+    Held,
+}
+
+#[derive(Debug)]
+pub(super) enum Threshold {
+    Float(f64),
+    Reference(EntityId),
+}
+
+impl Threshold {
+    fn project(&self) -> Value {
+        match self {
+            Self::Float(value) => json!(value),
+            Self::Reference(id) => json!(id),
+        }
+    }
+
+    fn to_runtime(&self) -> NumericValue {
+        match self {
+            Self::Float(value) => NumericValue::Literal(*value),
+            Self::Reference(id) => NumericValue::Entity(id.to_string()),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Bounds {
+    Above(Threshold),
+    Below(Threshold),
+    Between { above: Threshold, below: Threshold },
+}
+
+impl Bounds {
+    fn fields<T>(&self, map: impl Fn(&Threshold) -> T) -> (Option<T>, Option<T>) {
+        match self {
+            Self::Above(above) => (Some(map(above)), None),
+            Self::Below(below) => (None, Some(map(below))),
+            Self::Between { above, below } => (Some(map(above)), Some(map(below))),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct CheckedNumericState {
+    pub(super) entities: EntityIdSpec,
+    pub(super) unresolved_registry_ids: bool,
+    pub(super) bounds: Bounds,
+    pub(super) attribute: Option<String>,
+    pub(super) value_template: Option<String>,
+}
+
+impl CheckedNumericState {
+    fn project(&self, path: &[PathPart], report: &mut Report) -> Value {
+        let mut value = json!({"condition":"numeric_state", "entity_id":self.entities.ids()});
+        let (above, below) = self.bounds.fields(Threshold::project);
+        for (name, bound) in [("above", above), ("below", below)] {
+            if let Some(bound) = bound {
+                value[name] = bound;
+            }
+        }
+        if let Some(attribute) = &self.attribute {
+            value["attribute"] = json!(attribute);
+        }
+        if let Some(source) = &self.value_template {
+            value["value_template"] = marked_template("value_template", source, path, report);
+        }
+        value
+    }
+
+    fn executable(self) -> Result<NumericStateCondition, &'static str> {
+        // The evaluator cannot supply the stock numeric value template context.
+        if self.value_template.is_some() {
+            return Err("numeric state value template evaluation");
+        }
+        if self.unresolved_registry_ids {
+            return Err("numeric state unresolved registry reference");
+        }
+        let (above, below) = self.bounds.fields(Threshold::to_runtime);
+        Ok(NumericStateCondition {
+            entity_id: self.entities,
+            attribute: self.attribute,
+            above,
+            below,
+            value_template: None,
+        })
+    }
+}
+
+#[derive(Debug)]
 pub(super) enum Kind {
     Logical(Logic, Vec<Checked>),
+    NumericState(Box<CheckedNumericState>),
     State(CheckedState),
     Template(String),
     Custom(String, Map<String, Value>),
@@ -122,6 +218,7 @@ impl Checked {
                 child_path.push(PathPart::Key("conditions".into()));
                 json!({"condition": op.name(), "conditions": projected_list(children, &child_path, report)})
             }
+            Kind::NumericState(spec) => spec.project(path, report),
             Kind::State(spec) => {
                 let mut value = json!({"condition":"state", "entity_id":spec.state.entity_id.ids(), "state":spec.state.state,
                     "match": match spec.mode { MatchMode::All => "all", MatchMode::Any => "any" }});
@@ -149,35 +246,71 @@ impl Checked {
         value
     }
 
-    pub(super) fn executable(self, action: bool) -> Result<super::Executable, ConfigError> {
+    pub(super) fn script_step(mut self) -> Result<ConditionStep, ConfigError> {
+        if matches!(self.options.enabled, Some(Enabled::Literal(false))) {
+            self.check_skip()?;
+            return Ok(ConditionStep::Disabled);
+        }
+        let alias = self.options.alias.take();
+        Ok(ConditionStep::Evaluate {
+            condition: self.executable()?,
+            alias,
+        })
+    }
+
+    fn check_skip(&self) -> Result<(), ConfigError> {
+        match &self.kind {
+            Kind::Custom(..) => Err(ConfigError::Unsupported {
+                path: self.source.clone(),
+                feature: "custom condition validation".into(),
+            }),
+            Kind::Logical(_, children) => children.iter().try_for_each(Self::check_skip),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn executable(self) -> Result<Condition, ConfigError> {
         let unsupported = |feature: &str| ConfigError::Unsupported {
             path: self.source.clone(),
             feature: feature.into(),
         };
-        let enabled = match self.options.enabled {
-            Some(Enabled::Literal(false)) if action => false,
+        match self.options.enabled {
             Some(Enabled::Literal(false)) => {
                 return Err(unsupported("disabled condition outside a script action"))
             }
             Some(Enabled::Template(_)) => {
                 return Err(unsupported("templated condition availability"))
             }
-            _ => true,
-        };
-        let condition = match self.kind {
+            _ => {}
+        }
+        Ok(match self.kind {
             Kind::Custom(_, _) => return Err(unsupported("custom condition executor")),
             Kind::Device(device) => Condition::Device(device),
             Kind::Legacy(condition) => *condition,
             Kind::Logical(op, children) => {
                 let children = children
                     .into_iter()
-                    .map(|child| child.executable(false).map(|item| item.condition))
+                    .map(Self::executable)
                     .collect::<Result<Vec<_>, _>>()?;
                 op.executable(children)
                     .ok_or_else(|| unsupported("negation with a child count other than one"))?
             }
+            Kind::NumericState(spec) => {
+                Condition::NumericState(spec.executable().map_err(unsupported)?)
+            }
             Kind::State(spec) => {
-                if matches!(spec.mode, MatchMode::Any) || spec.unresolved_registry_ids {
+                if matches!(spec.timing, StateTiming::Held) {
+                    let mut path = self.source;
+                    path.push(PathPart::Key("for".into()));
+                    return Err(ConfigError::Unsupported {
+                        path,
+                        feature: "state duration execution".into(),
+                    });
+                }
+                if spec.unresolved_registry_ids
+                    || (matches!(spec.mode, MatchMode::Any)
+                        && spec.state.entity_id.ids().len() != 1)
+                {
                     return Err(unsupported(
                         "state match mode or unresolved registry reference",
                     ));
@@ -187,11 +320,6 @@ impl Checked {
             Kind::Template(value_template) => {
                 Condition::Template(TemplateCondition { value_template })
             }
-        };
-        Ok(super::Executable {
-            condition,
-            alias: self.options.alias,
-            enabled,
         })
     }
 }

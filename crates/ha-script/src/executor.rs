@@ -249,8 +249,12 @@ impl ScriptExecutor {
                 trace!("Executing action {}: {:?}", i, action_value);
 
                 // Parse action
-                let action = crate::action::config::executable_action(action_value)
-                    .map_err(ScriptExecutorError::InvalidAction)?;
+                let Some(action) = crate::action::config::executable_action(action_value)
+                    .map_err(ScriptExecutorError::InvalidAction)?
+                else {
+                    trace!("Skipping disabled condition step");
+                    continue;
+                };
 
                 // Execute based on action type
                 match self.execute_action(&action, ctx).await {

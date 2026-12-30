@@ -34,6 +34,70 @@ fn single_state_gets_entity_list_and_stock_match_default() {
 }
 
 #[test]
+fn numeric_state_draft_projects_float_bounds_and_entity_references() {
+    let input = json!([{"condition":"numeric_state","entity_id":"sensor.power",
+        "above":15,"below":"sensor.limit"}]);
+    assert_eq!(
+        report(Schema::Conditions, input),
+        json!({"value":[{"condition":"numeric_state","entity_id":["sensor.power"],
+            "above":15.0,"below":"sensor.limit"}],"templates":[]})
+    );
+}
+
+#[test]
+fn numeric_state_draft_requires_a_threshold_at_the_written_child_path() {
+    let input = json!([{"and":[{"condition":"numeric_state","entity_id":"sensor.power"}]}]);
+    assert_eq!(
+        errors(Schema::Conditions, input),
+        [json!({"path":[0,"and",0],
+            "message":"at least one of ['below', 'above'] is required","code":"required"})]
+    );
+}
+
+#[test]
+fn malformed_numeric_threshold_keeps_its_written_path() {
+    let input = json!({"condition":"and","conditions":[
+        {"condition":"numeric_state","entity_id":"sensor.power","below":"light.limit"}
+    ]});
+    let Err(ConfigError::Invalid(issues)) = normalize(Schema::Condition, &input) else {
+        panic!("expected the invalid threshold to be diagnosed");
+    };
+    assert_eq!(
+        json!(issues),
+        json!([{"path":["conditions",0,"below"],"message":"expected float","code":"coerce"}])
+    );
+}
+
+#[test]
+fn a_string_note_is_stripped_from_both_logical_forms() {
+    let expected = json!({"value":{"condition":"and","conditions":[checked_state()]},
+        "templates":[]});
+    for input in [
+        json!({"and":[state()],"note":"frontend"}),
+        json!({"condition":"and","conditions":[state()],"note":"frontend"}),
+    ] {
+        assert_eq!(report(Schema::Condition, input), expected);
+    }
+}
+
+#[test]
+fn a_mapping_note_is_invalid_in_both_logical_forms() {
+    let invalid_note = json!([{
+        "path":["note"],"message":"not a valid option","code":"extra_keys_not_allowed"
+    }]);
+    let shorthand = normalize(Schema::Condition, &json!({"and":[state()],"note":{}}));
+    let explicit = normalize(
+        Schema::Condition,
+        &json!({"condition":"and","conditions":[state()],"note":{}}),
+    );
+    let observed = [shorthand, explicit].map(|result| match result {
+        Err(ConfigError::Invalid(issues)) => json!(issues),
+        other => json!(format!("{other:?}")),
+    });
+    assert_eq!(observed, [invalid_note.clone(), invalid_note]);
+}
+
+#[test]
 fn nested_groups_keep_operator_child_order_and_options() {
     let input =
         json!([{"or":[state(),{"and":[{"not":state()}],"note":"ui","enabled":false}],"alias":"x"}]);

@@ -2,7 +2,7 @@
 
 use super::{Action, ConditionAction};
 use ha_automation::condition::config::{
-    self, ConfigError, Issue, IssueCode, Normalized, PathPart, Report, Schema,
+    self, ConditionStep, ConfigError, Issue, IssueCode, Normalized, PathPart, Report, Schema,
 };
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
@@ -231,8 +231,8 @@ fn checked_action(input: &Value, path: &[PathPart]) -> Result<CheckedAction, Con
     }
 }
 
-/// Select the action before decoding its payload. Never retry another schema.
-pub(crate) fn executable_action(input: &Value) -> Result<Action, String> {
+/// Select the action before decoding its payload. `None` is a checked disabled step.
+pub(crate) fn executable_action(input: &Value) -> Result<Option<Action>, String> {
     fn decode<T: serde::de::DeserializeOwned>(
         input: &Value,
         wrap: impl FnOnce(T) -> Action,
@@ -247,14 +247,18 @@ pub(crate) fn executable_action(input: &Value) -> Result<Action, String> {
     owner
         .reject_condition_options(map, &[])
         .map_err(|error| error.to_string())?;
-    match owner {
+    let action = match owner {
         Owner::Choose => decode(input, Action::Choose),
         Owner::Condition => {
-            let checked = config::executable_action(input).map_err(|error| error.to_string())?;
+            let ConditionStep::Evaluate { condition, alias } =
+                config::executable_action(input).map_err(|error| error.to_string())?
+            else {
+                return Ok(None);
+            };
             Ok(Action::Condition(ConditionAction {
-                alias: checked.alias,
-                condition: checked.condition,
-                enabled: checked.enabled,
+                alias,
+                condition,
+                enabled: true,
             }))
         }
         Owner::Delay => decode(input, Action::Delay),
@@ -272,7 +276,8 @@ pub(crate) fn executable_action(input: &Value) -> Result<Action, String> {
         Owner::Variables => decode(input, Action::Variables),
         Owner::WaitForTrigger => decode(input, Action::WaitForTrigger),
         Owner::WaitTemplate => decode(input, Action::WaitTemplate),
-    }
+    }?;
+    Ok(Some(action))
 }
 
 #[cfg(test)]

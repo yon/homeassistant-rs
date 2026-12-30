@@ -7,6 +7,7 @@ use thiserror::Error;
 
 mod model;
 mod parse;
+mod period;
 
 use model::{projected_list, Checked};
 use parse::Parser;
@@ -28,8 +29,10 @@ pub enum PathPart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IssueCode {
+    Coerce,
     Required,
     ExtraKeysNotAllowed,
+    Type,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -131,19 +134,21 @@ fn check(
     })
 }
 
-/// Checked condition ready for the existing native evaluator.
-pub struct Executable {
-    pub condition: Condition,
-    pub alias: Option<String>,
-    pub enabled: bool,
+/// A checked script condition step. A disabled step has no executable payload.
+pub enum ConditionStep {
+    Disabled,
+    Evaluate {
+        condition: Condition,
+        alias: Option<String>,
+    },
 }
 
 /// Validate a script's condition action before the executor can evaluate it.
-pub fn executable_action(input: &Value) -> Result<Executable, ConfigError> {
+pub fn executable_action(input: &Value) -> Result<ConditionStep, ConfigError> {
     let CheckedInput::Single(condition) = check(Schema::ConditionAction, input, &[], true)? else {
         unreachable!("the condition-action schema has one root")
     };
-    condition.executable(true)
+    condition.script_step()
 }
 
 /// Decode an executable condition list at an automation or script boundary.
@@ -158,12 +163,7 @@ pub fn deserialize_conditions<'de, D: Deserializer<'de>>(
     };
     conditions
         .into_iter()
-        .map(|condition| {
-            condition
-                .executable(false)
-                .map(|executable| executable.condition)
-                .map_err(serde::de::Error::custom)
-        })
+        .map(|condition| condition.executable().map_err(serde::de::Error::custom))
         .collect()
 }
 

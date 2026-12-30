@@ -1,9 +1,15 @@
-use super::model::{entity_spec, Checked, CheckedState, Enabled, Kind, Logic, MatchMode, Options};
+use super::model::{
+    entity_spec, Bounds, Checked, CheckedNumericState, CheckedState, Enabled, Kind, Logic,
+    MatchMode, Options, StateTiming, Threshold,
+};
+use super::period;
 use super::{ConfigError, Issue, IssueCode, PathPart};
 use crate::condition::{Condition, DeviceCondition, StateCondition};
 use crate::trigger::StateMatch;
 use ha_core::EntityId;
+use regex::Regex;
 use serde_json::{Map, Value};
+use std::sync::OnceLock;
 
 const CONDITION: &str = "condition";
 const CONDITIONS: &str = "conditions";
@@ -72,8 +78,10 @@ impl Parser {
         path: &[PathPart],
         state: bool,
     ) {
-        for name in map.keys() {
-            if !fields.contains(&name.as_str()) && !OPTIONS.contains(&name.as_str()) {
+        for (name, value) in map {
+            if (name == "note" && !value.is_string())
+                || (!fields.contains(&name.as_str()) && !OPTIONS.contains(&name.as_str()))
+            {
                 let message = if state && name == "or" {
                     "not a valid option, did you mean 'for'?"
                 } else {
@@ -232,6 +240,9 @@ impl Parser {
         } else {
             match explicit {
                 Some("device") => Kind::Device(self.device(map, path)?),
+                Some("numeric_state") => {
+                    Kind::NumericState(Box::new(self.numeric_state(map, path)?))
+                }
                 Some("state") => Kind::State(self.state(map, path)?),
                 Some("template") => {
                     self.extras(map, &[CONDITION, "value_template"], path, false);
@@ -242,7 +253,7 @@ impl Parser {
                     self.extras(map, &[CONDITION], path, false);
                     Kind::Template(self.template(selector, &key(path, CONDITION))?)
                 }
-                Some("numeric_state" | "time" | "sun" | "zone" | "trigger" | "never") => {
+                Some("time" | "sun" | "zone" | "trigger" | "never") => {
                     if !self.execution {
                         self.unsupported(path, "condition schema outside shorthand validation");
                         return None;
@@ -308,12 +319,109 @@ impl Parser {
         })
     }
 
+    fn numeric_state(
+        &mut self,
+        map: &Map<String, Value>,
+        path: &[PathPart],
+    ) -> Option<CheckedNumericState> {
+        let checkpoint = self.errors.len();
+        self.extras(
+            map,
+            &[
+                CONDITION,
+                "entity_id",
+                "attribute",
+                "above",
+                "below",
+                "value_template",
+            ],
+            path,
+            false,
+        );
+        let entities = self
+            .required(map, "entity_id", path)
+            .and_then(|input| self.ids(input, &key(path, "entity_id")));
+        let attribute = map.get("attribute").and_then(|input| {
+            input.as_str().map(str::to_owned).or_else(|| {
+                self.issue(
+                    &key(path, "attribute"),
+                    "expected str",
+                    Some(IssueCode::Type),
+                );
+                None
+            })
+        });
+        let value_template = map
+            .get("value_template")
+            .and_then(|input| self.template(input, &key(path, "value_template")));
+        let mut threshold = |name| {
+            map.get(name)
+                .and_then(|input| self.threshold(input, &key(path, name)))
+        };
+        let (above, below) = (threshold("above"), threshold("below"));
+        let bounds = match (above, below) {
+            (Some(above), Some(below)) => Bounds::Between { above, below },
+            (Some(above), None) => Bounds::Above(above),
+            (None, Some(below)) => Bounds::Below(below),
+            (None, None) => {
+                if self.errors.len() == checkpoint
+                    && !map.contains_key("above")
+                    && !map.contains_key("below")
+                {
+                    self.issue(
+                        path,
+                        "at least one of ['below', 'above'] is required",
+                        Some(IssueCode::Required),
+                    );
+                }
+                return None;
+            }
+        };
+        let (entities, unresolved_registry_ids) = entities?;
+        Some(CheckedNumericState {
+            entities: entity_spec(entities),
+            unresolved_registry_ids,
+            bounds,
+            attribute,
+            value_template,
+        })
+    }
+
+    fn threshold(&mut self, value: &Value, path: &[PathPart]) -> Option<Threshold> {
+        const DOMAINS: [&str; 4] = ["input_number", "number", "sensor", "zone"];
+        let number = match value {
+            Value::String(text) => float_text(text),
+            Value::Bool(value) => Some(f64::from(u8::from(*value))),
+            _ => value.as_f64(),
+        };
+        if let Some(number) = number {
+            if number.is_finite() {
+                return Some(Threshold::Float(number));
+            }
+            self.unsupported(path, "nonfinite numeric state threshold");
+            return None;
+        }
+        if let Some(id) = value
+            .as_str()
+            .and_then(|text| text.trim().to_lowercase().parse::<EntityId>().ok())
+            .filter(|id| DOMAINS.contains(&id.domain()))
+        {
+            return Some(Threshold::Reference(id));
+        }
+        self.issue(path, "expected float", Some(IssueCode::Coerce));
+        None
+    }
+
     fn state(&mut self, map: &Map<String, Value>, path: &[PathPart]) -> Option<CheckedState> {
         let mut fields = vec![CONDITION, "entity_id", "state", "match", "attribute", "for"];
         if self.execution {
             fields.push("match_regex");
         }
         self.extras(map, &fields, path, true);
+        if map.contains_key("for") && map.contains_key("attribute") {
+            self.issue(path, "Cannot use 'for' with an attribute", None);
+            return None;
+        }
         let ids = self
             .required(map, "entity_id", path)
             .and_then(|value| self.ids(value, &key(path, "entity_id")));
@@ -331,9 +439,6 @@ impl Parser {
                     }
                 }
             });
-        if map.contains_key("for") {
-            self.unsupported(&key(path, "for"), "state duration validation and execution");
-        }
         let mode = match map.get("match") {
             None => MatchMode::All,
             Some(Value::String(value)) if value.eq_ignore_ascii_case("all") => MatchMode::All,
@@ -361,15 +466,44 @@ impl Parser {
             }
         };
         let (ids, unresolved_registry_ids) = ids?;
+        let state = state?;
+        let timing = match map.get("for") {
+            None => StateTiming::Immediate,
+            Some(value) => {
+                let at = key(path, "for");
+                if references_input_entity(&state) {
+                    self.issue(
+                        path,
+                        "Cannot use 'for' with a state referencing an entity",
+                        None,
+                    );
+                    return None;
+                }
+                if let Err(error) = period::validate(value) {
+                    match error {
+                        period::Error::Invalid(message) => self.issue(&at, message, None),
+                        period::Error::Templated => {
+                            self.unsupported(&at, "templated state duration")
+                        }
+                    }
+                    return None;
+                }
+                if !self.execution {
+                    self.unsupported(&at, "state duration projection");
+                }
+                StateTiming::Held
+            }
+        };
         Some(CheckedState {
             state: StateCondition {
                 entity_id: entity_spec(ids),
-                state: state?,
+                state,
                 attribute,
                 r#for: None,
                 match_regex,
             },
             mode,
+            timing,
             unresolved_registry_ids,
             explicit_regex,
         })
@@ -424,10 +558,50 @@ fn logic(name: &str) -> Option<Logic> {
         .find_map(|(key, op)| (key == name).then_some(op))
 }
 
-fn dynamic(value: &str) -> bool {
+pub(super) fn dynamic(value: &str) -> bool {
     ["{{", "{%", "{#"]
         .iter()
         .any(|delimiter| value.contains(delimiter))
+}
+
+fn references_input_entity(state: &StateMatch) -> bool {
+    static INPUT_ENTITY: OnceLock<Regex> = OnceLock::new();
+    let input_entity = INPUT_ENTITY.get_or_init(|| {
+        Regex::new(r"^input_(?:select|text|number|boolean|datetime)\.([\da-z_]*[\da-z])$")
+            .expect("valid input entity pattern")
+    });
+    let matches = |id: &str| {
+        input_entity
+            .captures(id.strip_suffix('\n').unwrap_or(id))
+            .and_then(|captures| captures.get(1))
+            .is_some_and(|object| {
+                let mut chars = object.as_str().chars();
+                chars.next();
+                !chars.as_str().contains("__")
+            })
+    };
+    match state {
+        StateMatch::Single(value) => matches(value),
+        StateMatch::List(values) => values.iter().any(|value| matches(value)),
+    }
+}
+
+pub(super) fn float_text(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if !text.contains('_') {
+        return text.parse().ok();
+    }
+    let bytes = text.as_bytes();
+    // Stock float coercion permits separators only between decimal digits.
+    if bytes.iter().enumerate().any(|(i, &byte)| {
+        byte == b'_'
+            && (i == 0
+                || !bytes[i - 1].is_ascii_digit()
+                || !bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+    }) {
+        return None;
+    }
+    text.replace('_', "").parse().ok()
 }
 
 fn boolean(value: &Value) -> Option<bool> {
