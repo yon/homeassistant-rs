@@ -170,3 +170,78 @@ async fn choose_keeps_ordered_shorthand_and_allows_choice_metadata() {
     )
     .await;
 }
+
+fn timed_state_guard() -> Value {
+    json!({"condition": "state", "entity_id": "light.a", "state": "on", "for": "00:00:01"})
+}
+
+fn timed_if(enabled: bool) -> Value {
+    json!({
+        "enabled": enabled,
+        "if": timed_state_guard(),
+        "then": [mark("then")],
+        "else": [mark("else")],
+    })
+}
+
+fn timed_choose(enabled: bool) -> Value {
+    json!({
+        "enabled": enabled,
+        "choose": [{"conditions": [timed_state_guard()], "sequence": [mark("choice")]}],
+        "default": [mark("default")],
+    })
+}
+
+#[tokio::test]
+async fn disabled_if_validates_a_timed_guard_without_requiring_an_evaluator() {
+    assert_branch(timed_if(false), true, None).await;
+}
+
+#[tokio::test]
+async fn disabled_choose_validates_a_timed_guard_without_requiring_an_evaluator() {
+    assert_branch(timed_choose(false), true, None).await;
+}
+
+#[tokio::test]
+async fn active_branches_cannot_ignore_an_unsupported_timed_guard() {
+    assert_active_timing_stays_unsupported(timed_if(true)).await;
+    assert_active_timing_stays_unsupported(timed_choose(true)).await;
+}
+
+async fn assert_active_timing_stays_unsupported(action: Value) {
+    let (result, ctx) = run(action, true).await;
+    assert!(
+        matches!(&result, Err(ScriptExecutorError::InvalidAction(message))
+            if message.contains("state duration"))
+            && ctx.get_var("branch").is_none()
+            && ctx.get_var("after").is_none(),
+        "active duration must not be ignored: {result:?}, branch={:?}, after={:?}",
+        ctx.get_var("branch"),
+        ctx.get_var("after"),
+    );
+}
+
+#[tokio::test]
+async fn disabled_if_still_rejects_an_invalid_duration() {
+    let mut guard = timed_state_guard();
+    guard["for"] = json!("-00:00:01");
+    assert_rejected(json!({
+        "enabled": false, "if": guard, "then": [mark("then")], "else": [mark("else")],
+    }))
+    .await;
+}
+
+#[tokio::test]
+async fn disabled_choose_still_checks_the_guard_in_each_choice() {
+    let mut guard = timed_state_guard();
+    guard.as_object_mut().unwrap().remove("state");
+    assert_rejected(json!({
+        "enabled": false,
+        "choose": [
+            {"conditions": [], "sequence": [mark("first")]},
+            {"conditions": [guard], "sequence": [mark("second")]},
+        ],
+        "default": [mark("default")],
+    }))
+    .await;
+}

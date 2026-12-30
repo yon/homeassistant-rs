@@ -97,6 +97,12 @@ pub(super) enum Bounds {
     Between { above: Threshold, below: Threshold },
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Evaluation {
+    Native,
+    LegacyExtension,
+}
+
 impl Bounds {
     fn fields<T>(&self, map: impl Fn(&Threshold) -> T) -> (Option<T>, Option<T>) {
         match self {
@@ -134,9 +140,9 @@ impl CheckedNumericState {
         value
     }
 
-    fn executable(self) -> Result<NumericStateCondition, &'static str> {
-        // The evaluator cannot supply the stock numeric value template context.
-        if self.value_template.is_some() {
+    fn executable(self, evaluation: Evaluation) -> Result<NumericStateCondition, &'static str> {
+        // Native callers cannot supply the stock numeric value template context.
+        if self.value_template.is_some() && matches!(evaluation, Evaluation::Native) {
             return Err("numeric state value template evaluation");
         }
         if self.unresolved_registry_ids {
@@ -148,7 +154,7 @@ impl CheckedNumericState {
             attribute: self.attribute,
             above,
             below,
-            value_template: None,
+            value_template: self.value_template,
         })
     }
 }
@@ -258,7 +264,7 @@ impl Checked {
         })
     }
 
-    fn check_skip(&self) -> Result<(), ConfigError> {
+    pub(super) fn check_skip(&self) -> Result<(), ConfigError> {
         match &self.kind {
             Kind::Custom(..) => Err(ConfigError::Unsupported {
                 path: self.source.clone(),
@@ -270,6 +276,10 @@ impl Checked {
     }
 
     pub(super) fn executable(self) -> Result<Condition, ConfigError> {
+        self.executable_for(Evaluation::Native)
+    }
+
+    pub(super) fn executable_for(self, evaluation: Evaluation) -> Result<Condition, ConfigError> {
         let unsupported = |feature: &str| ConfigError::Unsupported {
             path: self.source.clone(),
             feature: feature.into(),
@@ -290,13 +300,13 @@ impl Checked {
             Kind::Logical(op, children) => {
                 let children = children
                     .into_iter()
-                    .map(Self::executable)
+                    .map(|child| child.executable_for(evaluation))
                     .collect::<Result<Vec<_>, _>>()?;
                 op.executable(children)
                     .ok_or_else(|| unsupported("negation with a child count other than one"))?
             }
             Kind::NumericState(spec) => {
-                Condition::NumericState(spec.executable().map_err(unsupported)?)
+                Condition::NumericState(spec.executable(evaluation).map_err(unsupported)?)
             }
             Kind::State(spec) => {
                 if matches!(spec.timing, StateTiming::Held) {

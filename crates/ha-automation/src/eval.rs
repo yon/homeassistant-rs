@@ -6,7 +6,7 @@
 
 use chrono::{Datelike, Local, NaiveTime};
 use ha_state_store::StateStore;
-use ha_template::TemplateEngine;
+use ha_template::{TemplateEngine, TemplateResult};
 use regex::Regex;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,8 +14,8 @@ use tracing::{debug, trace};
 
 use crate::condition::{
     AndCondition, Condition, ConditionError, ConditionResult, DeviceCondition, NotCondition,
-    NumericStateCondition, OrCondition, StateCondition, SunCondition, SunPosition,
-    TemplateCondition, TimeCondition, TimeSpec, TriggerCondition, ZoneCondition,
+    NumericStateCondition, OrCondition, StateCondition, SunCondition, SunPosition, TimeCondition,
+    TimeSpec, TriggerCondition, ZoneCondition,
 };
 use crate::trigger::{NumericValue, StateMatch, TriggerData};
 
@@ -117,11 +117,26 @@ impl ConditionEvaluator {
             Condition::Or(c) => self.eval_or(c, ctx),
             Condition::State(c) => self.eval_state(c, ctx),
             Condition::Sun(c) => self.eval_sun(c, ctx),
-            Condition::Template(c) => self.eval_template(c, ctx),
+            Condition::Template(c) => self
+                .evaluate_template(&c.value_template, ctx)
+                .map_err(|e| ConditionError::Template(e.to_string())),
             Condition::Time(c) => self.eval_time(c, ctx),
             Condition::Trigger(c) => self.eval_trigger(c, ctx),
             Condition::Zone(c) => self.eval_zone(c, ctx),
         }
+    }
+
+    /// Render a template condition. Only the text `true` matches, ignoring case
+    /// and surrounding whitespace.
+    pub fn evaluate_template(&self, source: &str, ctx: &EvalContext) -> TemplateResult<bool> {
+        let rendered = self
+            .template_engine
+            .render_with_context(source, ctx.to_template_context())?;
+
+        // Home Assistant strips the rendered text using Python's whitespace set.
+        Ok(rendered
+            .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}'))
+            .eq_ignore_ascii_case("true"))
     }
 
     /// Evaluate multiple conditions (all must pass)
@@ -409,26 +424,6 @@ impl ConditionEvaluator {
         Ok(true)
     }
 
-    fn eval_template(
-        &self,
-        condition: &TemplateCondition,
-        ctx: &EvalContext,
-    ) -> ConditionResult<bool> {
-        debug!(template = %condition.value_template, "Evaluating template condition");
-
-        let template_ctx = ctx.to_template_context();
-        let result = self
-            .template_engine
-            .render_with_context(&condition.value_template, &template_ctx)
-            .map_err(|e| ConditionError::Template(e.to_string()))?;
-
-        // Template is true if it renders to a truthy value
-        let is_true = is_truthy(&result);
-        trace!(result, is_true, "Template evaluation result");
-
-        Ok(is_true)
-    }
-
     fn eval_trigger(
         &self,
         condition: &TriggerCondition,
@@ -554,21 +549,6 @@ impl ConditionEvaluator {
 
 // --- Utility functions ---
 
-/// Check if a string value is truthy (like Python's bool())
-fn is_truthy(value: &str) -> bool {
-    let trimmed = value.trim().to_lowercase();
-
-    // Empty string is false
-    if trimmed.is_empty() {
-        return false;
-    }
-
-    // Common false values
-    matches!(trimmed.as_str(), "false" | "no" | "off" | "0" | "none")
-        .then_some(false)
-        .unwrap_or(true)
-}
-
 /// Convert JSON value to string for comparison
 fn json_value_to_string(value: &serde_json::Value) -> String {
     match value {
@@ -598,7 +578,7 @@ fn parse_time(s: &str) -> Option<NaiveTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::condition::WeekdaySpec;
+    use crate::condition::{TemplateCondition, WeekdaySpec};
     use crate::trigger::EntityIdSpec;
     use chrono::TimeZone;
     use ha_core::{Context, EntityId};
@@ -915,25 +895,6 @@ mod tests {
         // Change location
         set_state(&sm, "person.john", "work", HashMap::new());
         assert!(!evaluator.evaluate(&condition, &ctx).unwrap());
-    }
-
-    #[test]
-    fn test_is_truthy() {
-        assert!(is_truthy("true"));
-        assert!(is_truthy("True"));
-        assert!(is_truthy("yes"));
-        assert!(is_truthy("on"));
-        assert!(is_truthy("1"));
-        assert!(is_truthy("hello"));
-
-        assert!(!is_truthy("false"));
-        assert!(!is_truthy("False"));
-        assert!(!is_truthy("no"));
-        assert!(!is_truthy("off"));
-        assert!(!is_truthy("0"));
-        assert!(!is_truthy("none"));
-        assert!(!is_truthy(""));
-        assert!(!is_truthy("   "));
     }
 
     #[test]

@@ -884,13 +884,10 @@ impl ScriptExecutor {
         eval_ctx: &EvalContext,
     ) -> ScriptExecutorResult<bool> {
         match conditions {
-            ChooseConditions::Template(template) => {
-                let result = self
-                    .template_engine
-                    .render_with_context(template, eval_ctx.to_template_context())
-                    .map_err(|e| ScriptExecutorError::Template(e.to_string()))?;
-                Ok(is_truthy(&result))
-            }
+            ChooseConditions::Template(template) => self
+                .condition_evaluator
+                .evaluate_template(template, eval_ctx)
+                .map_err(|e| ScriptExecutorError::Template(e.to_string())),
             ChooseConditions::List(conditions) => self
                 .condition_evaluator
                 .evaluate_all(conditions, eval_ctx)

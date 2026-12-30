@@ -281,7 +281,7 @@ pub struct VariablesAction {
 /// Choose action (if/elseif/else)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChooseAction {
+pub struct ChooseAction<C = ChooseConditions> {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -295,7 +295,7 @@ pub struct ChooseAction {
     pub continue_on_error: Option<bool>,
 
     /// Choices (condition -> sequence pairs)
-    pub choose: Vec<ChooseOption>,
+    pub choose: Vec<ChooseOption<C>>,
 
     /// Default sequence if no conditions match
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -309,7 +309,7 @@ pub struct ChooseAction {
 /// A single option in a choose action
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChooseOption {
+pub struct ChooseOption<C = ChooseConditions> {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -319,7 +319,7 @@ pub struct ChooseOption {
     pub note: Option<String>,
 
     /// Conditions that must be true (can also be a template string)
-    pub conditions: ChooseConditions,
+    pub conditions: C,
 
     /// Actions to execute if conditions match
     pub sequence: Vec<serde_json::Value>,
@@ -356,7 +356,7 @@ impl Default for ChooseConditions {
 /// If action
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct IfAction {
+pub struct IfAction<C = ChooseConditions> {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -370,7 +370,7 @@ pub struct IfAction {
     pub continue_on_error: Option<bool>,
 
     /// Condition(s) to evaluate
-    pub r#if: ChooseConditions,
+    pub r#if: C,
 
     /// Actions if condition is true
     pub then: Vec<serde_json::Value>,

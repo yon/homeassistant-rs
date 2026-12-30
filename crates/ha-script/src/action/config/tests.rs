@@ -54,6 +54,37 @@ fn delay_owns_the_action_and_rejects_the_logical_key() {
     );
 }
 
+#[test]
+fn script_normalization_reports_the_competing_if_fields_before_event_support() {
+    let input = json!([{"event":"script_action_ownership_probe","if":{"or":[]},"then":[]}]);
+    let Err(ConfigError::Invalid(errors)) = normalize_script(&input) else {
+        panic!("expected both foreign options to be rejected by the event schema");
+    };
+    assert_eq!(
+        json!(errors),
+        json!([
+            {"path":[0,"if"],"message":"not a valid option","code":"extra_keys_not_allowed"},
+            {"path":[0,"then"],"message":"not a valid option","code":"extra_keys_not_allowed"}
+        ])
+    );
+}
+
+#[test]
+fn generic_device_action_keeps_open_integration_fields_without_becoming_an_if() {
+    let action = json!({
+        "device_id": "fixture-device", "domain": "light", "if": {"or": []}, "then": [],
+    });
+    assert!(matches!(
+        normalize_script(&action),
+        Err(ConfigError::Unsupported { path, feature })
+            if path.is_empty() && feature == "script action schema outside condition validation"
+    ));
+    assert_eq!(
+        executable_action(&action).unwrap_err(),
+        "selected script action has no native executor"
+    );
+}
+
 fn executor() -> ScriptExecutor {
     executor_with_states(&[])
 }

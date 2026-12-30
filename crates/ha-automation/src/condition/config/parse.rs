@@ -4,10 +4,12 @@ use super::model::{
 };
 use super::period;
 use super::{ConfigError, Issue, IssueCode, PathPart};
-use crate::condition::{Condition, DeviceCondition, StateCondition};
+use crate::condition::{Condition, DeviceCondition, StateCondition, TimeCondition, TimeSpec};
 use crate::trigger::StateMatch;
+use chrono::NaiveTime;
 use ha_core::EntityId;
 use regex::Regex;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
@@ -253,27 +255,38 @@ impl Parser {
                     self.extras(map, &[CONDITION], path, false);
                     Kind::Template(self.template(selector, &key(path, CONDITION))?)
                 }
-                Some("time" | "sun" | "zone" | "trigger" | "never") => {
+                Some(name @ ("time" | "sun" | "zone" | "trigger" | "never")) => {
                     if !self.execution {
                         self.unsupported(path, "condition schema outside shorthand validation");
                         return None;
                     }
-                    for (name, _) in Logic::KEYS {
-                        if map.contains_key(name) {
-                            self.issue(
-                                &key(path, name),
-                                "not a valid option",
-                                Some(IssueCode::ExtraKeysNotAllowed),
-                            );
+                    let condition = match name {
+                        "time" => Condition::Time(self.time_condition(map, path)),
+                        "sun" => Condition::Sun(self.legacy_leaf(
+                            map,
+                            &[
+                                CONDITION,
+                                "before",
+                                "before_offset",
+                                "after",
+                                "after_offset",
+                            ],
+                            path,
+                        )?),
+                        "zone" => Condition::Zone(self.legacy_leaf(
+                            map,
+                            &[CONDITION, "entity_id", "zone"],
+                            path,
+                        )?),
+                        "trigger" => {
+                            Condition::Trigger(self.legacy_leaf(map, &[CONDITION, "id"], path)?)
                         }
-                    }
-                    match serde_json::from_value::<Condition>(input.clone()) {
-                        Ok(condition) => Kind::Legacy(Box::new(condition)),
-                        Err(error) => {
-                            self.issue(path, error.to_string(), None);
+                        _ => {
+                            self.unsupported(path, "never condition executor");
                             return None;
                         }
-                    }
+                    };
+                    Kind::Legacy(Box::new(condition))
                 }
                 Some(name) if self.errors.len() == checkpoint => {
                     let mut fields = map.clone();
@@ -292,6 +305,71 @@ impl Parser {
             options,
             source: path.to_vec(),
         })
+    }
+
+    fn legacy_leaf<T: DeserializeOwned>(
+        &mut self,
+        map: &Map<String, Value>,
+        fields: &[&str],
+        path: &[PathPart],
+    ) -> Option<T> {
+        let checkpoint = self.errors.len();
+        self.extras(map, fields, path, false);
+        if self.errors.len() != checkpoint {
+            return None;
+        }
+        self.legacy_field(Value::Object(map.clone()), path)
+    }
+
+    fn legacy_field<T: DeserializeOwned>(&mut self, value: Value, path: &[PathPart]) -> Option<T> {
+        serde_json::from_value(value)
+            .map_err(|error| self.issue(path, error.to_string(), None))
+            .ok()
+    }
+
+    fn time_condition(&mut self, map: &Map<String, Value>, path: &[PathPart]) -> TimeCondition {
+        const FIELDS: [&str; 4] = [CONDITION, "before", "after", "weekday"];
+        self.extras(map, &FIELDS, path, false);
+        if FIELDS[1..].iter().all(|name| !map.contains_key(*name)) {
+            self.issue(
+                path,
+                "at least one of ['before', 'after', 'weekday'] is required",
+                Some(IssueCode::Required),
+            );
+        }
+        let [before, after] = ["before", "after"].map(|name| {
+            map.get(name)
+                .and_then(|value| self.time_bound(value, &key(path, name)))
+        });
+        let weekday = map
+            .get("weekday")
+            .and_then(|value| self.legacy_field(value.clone(), &key(path, "weekday")))
+            .unwrap_or_default();
+        TimeCondition {
+            after,
+            before,
+            weekday,
+        }
+    }
+
+    fn time_bound(&mut self, value: &Value, path: &[PathPart]) -> Option<TimeSpec> {
+        let Some(text) = value.as_str() else {
+            self.issue(path, "Not a parseable type", None);
+            return None;
+        };
+        if let Ok(time) = text
+            .parse::<NaiveTime>()
+            .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
+        {
+            return Some(TimeSpec::Fixed(time));
+        }
+        if let Ok(id) = text.parse::<EntityId>() {
+            if matches!(id.domain(), "input_datetime" | "time" | "sensor") {
+                return Some(TimeSpec::Entity(id.to_string()));
+            }
+        }
+        self.issue(path, format!("Invalid time specified: {text}"), None);
+        None
     }
 
     fn device(&mut self, map: &Map<String, Value>, path: &[PathPart]) -> Option<DeviceCondition> {

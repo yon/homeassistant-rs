@@ -12,6 +12,7 @@ use ha_automation::{
 };
 use ha_core::Event;
 use ha_event_bus::EventBus;
+use ha_script::executor::{ExecutionContext, ScriptExecutor, ScriptExecutorError};
 use ha_service_registry::ServiceRegistry;
 use ha_state_store::StateStore;
 use ha_template::TemplateEngine;
@@ -20,6 +21,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::{broadcast, RwLock};
 use tracing::{debug, error, info, trace, warn};
+
+#[cfg(test)]
+mod tests;
 
 /// Automation engine that orchestrates trigger→condition→action flow
 pub struct AutomationEngine {
@@ -348,14 +352,14 @@ impl AutomationEngine {
         );
 
         // Create script executor
-        let executor = ha_script::executor::ScriptExecutor::new(
+        let executor = ScriptExecutor::new(
             state_machine.clone(),
             service_registry.clone(),
             template_engine.clone(),
             event_bus.clone(),
         );
 
-        let mut exec_ctx = ha_script::executor::ExecutionContext::with_trigger(trigger_data);
+        let mut exec_ctx = ExecutionContext::with_trigger(trigger_data);
 
         let result = executor.execute(&automation.actions, &mut exec_ctx).await;
 
@@ -366,10 +370,21 @@ impl AutomationEngine {
                     "Automation completed successfully"
                 );
             }
-            Err(e) => {
+            Err(error) => {
+                // Script errors can carry configuration values resolved from secrets.
+                let category = match error {
+                    ScriptExecutorError::InvalidAction(_) => "Invalid action",
+                    ScriptExecutorError::ServiceCallFailed(_) => "Service call failed",
+                    ScriptExecutorError::Template(_) => "Template error",
+                    ScriptExecutorError::ConditionFailed => "Condition failed",
+                    ScriptExecutorError::Timeout => "Timeout waiting for trigger",
+                    ScriptExecutorError::Stopped(_) => "Script stopped",
+                    ScriptExecutorError::ActionError(_) => "Action error",
+                    ScriptExecutorError::MaxRunsExceeded => "Max runs exceeded",
+                };
                 error!(
                     automation_id = %automation_id,
-                    error = %e,
+                    error = category,
                     "Automation execution failed"
                 );
             }

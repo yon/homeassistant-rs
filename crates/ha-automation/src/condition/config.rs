@@ -151,20 +151,39 @@ pub fn executable_action(input: &Value) -> Result<ConditionStep, ConfigError> {
     condition.script_step()
 }
 
+/// Check guards of a disabled branch without requiring a runtime evaluator.
+pub fn validate_condition_list_for_skip(input: &Value) -> Result<(), ConfigError> {
+    check_condition_list(input)?
+        .iter()
+        .try_for_each(Checked::check_skip)
+}
+
+/// Admit a condition for the legacy Python evaluator, which already accepts
+/// numeric templates with caller-supplied variables.
+pub fn executable_legacy_condition(input: &Value) -> Result<Condition, ConfigError> {
+    let CheckedInput::Single(condition) = check(Schema::Condition, input, &[], true)? else {
+        unreachable!("the condition schema has one root")
+    };
+    condition.executable_for(model::Evaluation::LegacyExtension)
+}
+
 /// Decode an executable condition list at an automation or script boundary.
 pub fn deserialize_conditions<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<Condition>, D::Error> {
     let input = Value::deserialize(deserializer)?;
-    let CheckedInput::List(conditions) =
-        check(Schema::Conditions, &input, &[], true).map_err(serde::de::Error::custom)?
-    else {
-        unreachable!("the conditions schema has a list root")
-    };
-    conditions
+    check_condition_list(&input)
+        .map_err(serde::de::Error::custom)?
         .into_iter()
         .map(|condition| condition.executable().map_err(serde::de::Error::custom))
         .collect()
+}
+
+fn check_condition_list(input: &Value) -> Result<Vec<Checked>, ConfigError> {
+    let CheckedInput::List(conditions) = check(Schema::Conditions, input, &[], true)? else {
+        unreachable!("the conditions schema has a list root")
+    };
+    Ok(conditions)
 }
 
 #[cfg(test)]
