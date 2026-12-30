@@ -8,6 +8,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
 
+pub mod config;
+
 /// Deserialize a field that can be either a single string or an array of strings
 fn string_or_vec<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
