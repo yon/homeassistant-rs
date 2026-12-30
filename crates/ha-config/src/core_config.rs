@@ -2,7 +2,8 @@
 //!
 //! Parses the `homeassistant:` section from configuration.yaml
 
-use serde::{Deserialize, Deserializer, Serialize};
+use ha_core::unit_system::ConfiguredSystemName;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_yaml::Value;
 use std::path::Path;
 
@@ -105,8 +106,8 @@ pub struct CoreConfig {
     #[serde(default, deserialize_with = "string_or_i32")]
     pub elevation: i32,
 
-    /// Unit system (metric or imperial)
-    #[serde(default)]
+    /// Unit system name or custom units
+    #[serde(default, skip_serializing_if = "UnitSystemConfig::is_omitted")]
     pub unit_system: UnitSystemConfig,
 
     /// Time zone (e.g., "America/Los_Angeles")
@@ -150,28 +151,55 @@ pub struct CoreConfig {
     pub auth_providers: Vec<Value>,
 }
 
-/// Unit system configuration - can be "metric", "imperial", or custom
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(untagged)]
+/// Unit system configuration: omitted, named or custom.
+#[derive(Debug, Clone, Default)]
 pub enum UnitSystemConfig {
-    /// Named unit system
+    /// Omitted setting, which defaults to metric
     #[default]
     Metric,
-    /// Custom unit system name
-    Named(String),
+    /// Exact configured system name
+    Named(ConfiguredSystemName),
     /// Full custom unit system
     Custom(UnitSystem),
 }
 
+impl<'de> Deserialize<'de> for UnitSystemConfig {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+
+        match Value::deserialize(deserializer)? {
+            Value::String(name) => name.parse().map(Self::Named).map_err(D::Error::custom),
+            mapping @ Value::Mapping(_) => serde_yaml::from_value(mapping)
+                .map(Self::Custom)
+                .map_err(D::Error::custom),
+            _ => Err(D::Error::custom(
+                "expected a unit system name or a custom unit map",
+            )),
+        }
+    }
+}
+
+impl Serialize for UnitSystemConfig {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Custom(units) => units.serialize(serializer),
+            Self::Metric => ConfiguredSystemName::Metric.serialize(serializer),
+            Self::Named(name) => name.serialize(serializer),
+        }
+    }
+}
+
 impl UnitSystemConfig {
+    fn is_omitted(&self) -> bool {
+        matches!(self, Self::Metric)
+    }
+
     /// Convert to the full UnitSystem struct
     pub fn to_unit_system(&self) -> UnitSystem {
         match self {
-            UnitSystemConfig::Custom(custom) => custom.clone(),
-            UnitSystemConfig::Metric => UnitSystem::metric(),
-            UnitSystemConfig::Named(name) => UnitSystem::builtin(
-                ha_core::unit_system::SystemKind::from_config(name).unwrap_or_default(),
-            ),
+            Self::Custom(custom) => custom.clone(),
+            Self::Metric => UnitSystem::metric(),
+            Self::Named(name) => UnitSystem::builtin((*name).into()),
         }
     }
 }
@@ -235,17 +263,32 @@ impl CoreConfig {
         })?;
 
         // Get the homeassistant section, or use defaults
-        let ha_section = mapping
+        let mut ha_section = mapping
             .get(Value::String("homeassistant".to_string()))
             .cloned()
             .unwrap_or(Value::Mapping(serde_yaml::Mapping::new()));
 
+        // Decode the field once with its own diagnostic path.
+        let unit_system = ha_section
+            .as_mapping_mut()
+            .and_then(|section| section.remove("unit_system"))
+            .map(|value| {
+                serde_yaml::from_value(value).map_err(|e| ConfigError::InvalidValue {
+                    key: "homeassistant.unit_system".to_string(),
+                    reason: e.to_string(),
+                })
+            })
+            .transpose()?;
+
         // Parse the homeassistant section
-        let config: CoreConfig =
+        let mut config: CoreConfig =
             serde_yaml::from_value(ha_section).map_err(|e| ConfigError::InvalidValue {
                 key: "homeassistant".to_string(),
                 reason: e.to_string(),
             })?;
+        if let Some(unit_system) = unit_system {
+            config.unit_system = unit_system;
+        }
 
         Ok(config)
     }
@@ -304,6 +347,7 @@ mod tests {
         assert_eq!(config.name, "Home");
         assert_eq!(config.latitude, 0.0);
         assert_eq!(config.time_zone, "UTC");
+        assert_eq!(config.unit_system().temperature, "°C");
     }
 
     #[test]
@@ -347,21 +391,88 @@ homeassistant:
         assert_eq!(config.time_zone, "UTC");
         assert_eq!(config.currency, "USD");
         assert_eq!(config.country, Some("US".to_string()));
+        assert_eq!(config.unit_system().temperature, "°C");
     }
 
     #[test]
-    fn test_unit_system_from_string() {
+    fn legacy_imperial_yaml_round_trips_without_losing_the_alias() {
+        let mut yaml: Value =
+            serde_yaml::from_str("homeassistant:\n  unit_system: imperial\n").unwrap();
+        let config = CoreConfig::from_yaml(&yaml).unwrap();
+        assert_eq!(config.unit_system().temperature, "°F");
+
+        yaml["homeassistant"] = serde_yaml::to_value(config).unwrap();
+        assert_eq!(
+            yaml["homeassistant"]["unit_system"],
+            Value::from("imperial")
+        );
+
+        let reloaded = CoreConfig::from_yaml(&yaml).unwrap();
+        let section = serde_yaml::to_value(reloaded).unwrap();
+        assert_eq!(section["unit_system"], Value::from("imperial"));
+    }
+
+    #[test]
+    fn yaml_rejects_uppercase_and_mixed_case_system_names() {
+        let cases = [
+            "METRIC",
+            "US_CUSTOMARY",
+            "IMPERIAL",
+            "Us_Customary",
+            "Imperial",
+        ];
+        let not_rejected: Vec<_> = cases
+            .into_iter()
+            .filter(|name| {
+                let yaml =
+                    serde_yaml::from_str(&format!("homeassistant:\n  unit_system: {name}\n"))
+                        .unwrap();
+                !matches!(
+                    CoreConfig::from_yaml(&yaml),
+                    Err(ConfigError::InvalidValue { .. })
+                )
+            })
+            .collect();
+        assert!(not_rejected.is_empty(), "not rejected: {not_rejected:?}");
+    }
+
+    #[test]
+    fn yaml_rejects_unknown_system_names_before_resolving_defaults() {
+        let yaml = serde_yaml::from_str("homeassistant:\n  unit_system: K\n").unwrap();
+        assert!(matches!(
+            CoreConfig::from_yaml(&yaml),
+            Err(ConfigError::InvalidValue { .. })
+        ));
+    }
+
+    #[test]
+    fn omitted_yaml_system_uses_metric_defaults() {
+        let yaml = serde_yaml::from_str("homeassistant:\n  name: Home\n").unwrap();
+        let config = CoreConfig::from_yaml(&yaml).unwrap();
+        assert_eq!(config.unit_system().temperature, "°C");
+    }
+
+    #[test]
+    fn yaml_custom_unit_map_keeps_its_configured_units() {
         let yaml: Value = serde_yaml::from_str(
             r#"
 homeassistant:
-  unit_system: imperial
+  unit_system:
+    length: m
+    accumulated_precipitation: cm
+    mass: kg
+    pressure: hPa
+    temperature: °C
+    volume: m³
+    wind_speed: m/s
 "#,
         )
         .unwrap();
-
         let config = CoreConfig::from_yaml(&yaml).unwrap();
-        let units = config.unit_system();
-        assert_eq!(units.temperature, "°F");
+        assert_eq!(
+            serde_yaml::to_value(config.unit_system()).unwrap(),
+            yaml["homeassistant"]["unit_system"]
+        );
     }
 
     #[test]

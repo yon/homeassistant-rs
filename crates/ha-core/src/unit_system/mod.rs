@@ -2,6 +2,8 @@
 
 use std::str::FromStr;
 
+use serde::de::value::{Error as DeserializeError, StrDeserializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
@@ -20,28 +22,55 @@ pub enum SystemKind {
     UsCustomary,
 }
 
-/// A key not recognized by the strict unit system lookup.
+/// A name as written in configuration, including the deprecated alias.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfiguredSystemName {
+    Metric,
+    UsCustomary,
+    Imperial,
+}
+
+/// A key not recognized by the requested unit system lookup.
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error("`{}` is not a valid unit system key", .0.as_deref().unwrap_or("None"))]
 pub struct UnknownSystem(pub Option<String>);
 
+impl FromStr for ConfiguredSystemName {
+    type Err = UnknownSystem;
+
+    fn from_str(key: &str) -> Result<Self, Self::Err> {
+        Self::deserialize(StrDeserializer::<DeserializeError>::new(key))
+            .map_err(|_| UnknownSystem(Some(key.to_owned())))
+    }
+}
+
+impl From<ConfiguredSystemName> for SystemKind {
+    fn from(name: ConfiguredSystemName) -> Self {
+        match name {
+            ConfiguredSystemName::Metric => Self::Metric,
+            ConfiguredSystemName::UsCustomary | ConfiguredSystemName::Imperial => Self::UsCustomary,
+        }
+    }
+}
+
 impl SystemKind {
     /// Resolve an exact canonical key; the deprecated configuration alias is invalid here.
     pub fn lookup(key: Option<&str>) -> Result<Self, UnknownSystem> {
-        match key {
-            Some("metric") => Ok(Self::Metric),
-            Some("us_customary") => Ok(Self::UsCustomary),
-            _ => Err(UnknownSystem(key.map(str::to_owned))),
+        let Some(key) = key else {
+            return Err(UnknownSystem(None));
+        };
+        match key.parse::<ConfiguredSystemName>()? {
+            ConfiguredSystemName::Imperial => Err(UnknownSystem(Some(key.to_owned()))),
+            name @ (ConfiguredSystemName::Metric | ConfiguredSystemName::UsCustomary) => {
+                Ok(name.into())
+            }
         }
     }
 
-    /// Resolve the configured system name, including the historical alias.
+    /// Resolve an exact configured system name, including the historical alias.
     pub fn from_config(key: &str) -> Result<Self, UnknownSystem> {
-        let normalized = key.to_ascii_lowercase();
-        if normalized == "imperial" {
-            return Ok(Self::UsCustomary);
-        }
-        Self::lookup(Some(&normalized)).map_err(|_| UnknownSystem(Some(key.to_owned())))
+        key.parse::<ConfiguredSystemName>().map(Self::from)
     }
 }
 

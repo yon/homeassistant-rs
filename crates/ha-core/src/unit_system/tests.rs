@@ -228,9 +228,29 @@ fn strict_keys_do_not_accept_configuration_aliases() {
             Err(UnknownSystem(key.map(str::to_owned)))
         );
     }
+}
+
+#[test]
+fn configured_system_names_are_exact() {
+    for (key, kind) in [
+        ("metric", SystemKind::Metric),
+        ("us_customary", SystemKind::UsCustomary),
+        ("imperial", SystemKind::UsCustomary),
+    ] {
+        assert_eq!(SystemKind::from_config(key), Ok(kind), "{key}");
+    }
+
+    let invalid = [
+        "METRIC",
+        "US_CUSTOMARY",
+        "IMPERIAL",
+        "Us_Customary",
+        "Imperial",
+        "invalid_custom",
+    ];
     assert_eq!(
-        SystemKind::from_config("IMPERIAL"),
-        Ok(SystemKind::UsCustomary)
+        invalid.map(SystemKind::from_config),
+        invalid.map(|key| Err(UnknownSystem(Some(key.to_owned())))),
     );
 }
 
