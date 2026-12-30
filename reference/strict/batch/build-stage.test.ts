@@ -5,7 +5,8 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { buildRust } from './images';
-import type { Suite } from './suites';
+import { type Suite, suiteInfo } from './suites';
+import plan from './unit-system-plan.json';
 
 const root = join(import.meta.dir, '../../..');
 const core = 'crates/ha-core';
@@ -16,6 +17,14 @@ let scratch: string;
 let candidate: string;
 let revision: string;
 
+function git(repo: string, ...args: string[]) {
+  const env = { ...process.env };
+  delete env.GIT_DIR;
+  delete env.GIT_WORK_TREE;
+  delete env.GIT_INDEX_FILE;
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', env });
+}
+
 beforeEach(() => {
   scratch = mkdtempSync(join(tmpdir(), 'ha-batch-stage-test-'));
   candidate = join(scratch, 'candidate');
@@ -25,14 +34,9 @@ beforeEach(() => {
   }
   writeFileSync(join(candidate, core, 'src/lib.rs'), 'pub mod scaling;\n');
   writeFileSync(join(candidate, core, 'src/scaling.rs'), scalingSource);
-  const env = { ...process.env };
-  delete env.GIT_DIR;
-  delete env.GIT_WORK_TREE;
-  delete env.GIT_INDEX_FILE;
-  const git = (...args: string[]) => execFileSync('git', ['-C', candidate, ...args], { encoding: 'utf8', env });
-  git('init', '-q', '--template=');
-  git('add', '.');
-  revision = git('write-tree').trim();
+  git(candidate, 'init', '-q', '--template=');
+  git(candidate, 'add', '.');
+  revision = git(candidate, 'write-tree').trim();
   writeFileSync(join(scratch, 'docker'), [
     '#!/bin/sh',
     'set -eu',
@@ -45,7 +49,7 @@ beforeEach(() => {
 
 afterEach(() => rmSync(scratch, { recursive: true, force: true }));
 
-function stage(dir: string, suite: Suite, mutation?: Parameters<typeof buildRust>[4], build = buildRust) {
+function withStageTools<T>(run: () => T): T {
   // Stop at the process boundary. Only the real checker prepares the build inputs.
   const original = { PATH: process.env.PATH, GIT_DIR: process.env.GIT_DIR,
     GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE };
@@ -55,7 +59,7 @@ function stage(dir: string, suite: Suite, mutation?: Parameters<typeof buildRust
   delete process.env.GIT_WORK_TREE;
   delete process.env.GIT_INDEX_FILE;
   try {
-    return build(dir, candidate, revision, suite, mutation);
+    return run();
   } finally {
     for (const [key, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[key];
@@ -64,10 +68,15 @@ function stage(dir: string, suite: Suite, mutation?: Parameters<typeof buildRust
   }
 }
 
+function stage(dir: string, suite: Suite, mutation?: Parameters<typeof buildRust>[4], build = buildRust) {
+  return withStageTools(() => build(dir, candidate, revision, suite, mutation));
+}
+
 test.each([
   ['units', 'units.rs'],
   ['template', 'template.rs'],
   ['scaling', 'scaling.rs'],
+  ['unit-system', 'unit_system.rs'],
 ] as const)('%s stages and attests only the selected adapter and the shared entry', (suite, file) => {
   const dir = join(scratch, 'clean');
   const artifact = stage(dir, suite);
@@ -90,8 +99,7 @@ test.each([
   );
 });
 
-async function judgeWithout(...adapters: string[]) {
-  // Copy the judge so the missing-source control cannot alter the checkout.
+function copyJudge() {
   const judge = join(scratch, 'judge');
   const batch = join(judge, 'reference/strict/batch');
   cpSync(import.meta.dir, batch, { recursive: true });
@@ -100,13 +108,65 @@ async function judgeWithout(...adapters: string[]) {
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(join(root, file), dest);
   }
+  return { judge, batch };
+}
+
+async function judgeWithout(...adapters: string[]) {
+  // Copy the judge so the missing-source control cannot alter the checkout.
+  const { batch } = copyJudge();
   for (const file of adapters) rmSync(join(batch, file));
   const { buildRust: build } = await import(join(batch, 'images.ts')) as typeof import('./images');
   return build;
 }
 
+test('strict pytest receives and attests only the ordered household cohort', async () => {
+  const { judge, batch } = copyJudge();
+  const stock = join(scratch, 'stock');
+  // Stand in for the pinned test blobs without fetching Core or running pytest.
+  // The copied judge still checks the real lock and the fixture test digests.
+  const fixture = '# Stock test stand-in for image staging\n';
+  const bindings = { units: 'unit_conversion.py', template: 'template_binding.py',
+    scaling: 'scaling_binding.py', 'unit-system': 'unit_system_binding.py' } as const;
+  const suites = Object.keys(bindings) as Suite[];
+  const suitesFile = join(batch, 'suites.ts');
+  let suiteSource = readFileSync(suitesFile, 'utf8');
+  for (const suite of suites) {
+    const { target, testDigest } = suiteInfo(suite);
+    const path = join(stock, target);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, fixture);
+    suiteSource = suiteSource.replace(testDigest, digest(fixture));
+  }
+  git(stock, 'init', '-q', '--template=');
+  git(stock, 'add', '.');
+  const manifest = join(judge, 'reference/manifest.json');
+  writeFileSync(manifest, JSON.stringify({ ...JSON.parse(readFileSync(manifest, 'utf8')), commit: git(stock, 'write-tree').trim() }));
+  writeFileSync(suitesFile, suiteSource);
+  copyFileSync(join(root, 'reference/requirements.lock'), join(judge, 'reference/requirements.lock'));
+  const { buildPytest } = await import(join(batch, 'images.ts')) as typeof import('./images');
+
+  const cohortFile = 'unit-system-plan.json';
+  for (const suite of suites) {
+    const dir = join(scratch, suite);
+    const { binding } = withStageTools(() => buildPytest(dir, stock, suite));
+    const files = ['plugin.py', bindings[suite]];
+    if (suite === 'unit-system') files.push(cohortFile);
+    expect(readdirSync(join(dir, 'bindings')).sort(), `${suite} staged binding inventory`).toEqual([...files].sort());
+    const staged = (file: string) => readFileSync(join(dir, 'bindings', file));
+    expect(binding, `${suite} provenance must hash the staged bytes`).toEqual(
+      Object.fromEntries(files.map(file => [file, digest(staged(file))])),
+    );
+    for (const file of ['plugin.py', bindings[suite]]) expect(staged(file)).toEqual(readFileSync(join(import.meta.dir, file)));
+  }
+  const cohort = plan.cohort.map(({ nodeId, credit }) => ({ nodeId, credit }));
+  const expected = JSON.stringify({ cohort }, null, 2) + '\n';
+  const staged = readFileSync(join(scratch, 'unit-system', 'bindings', cohortFile));
+  expect(digest(staged), 'staged household bytes must contain only the exact ordered cohort, with no expected answers')
+    .toBe(digest(expected));
+});
+
 test('a scaling build needs no other trusted adapter', async () => {
-  const build = await judgeWithout('units.rs', 'template.rs');
+  const build = await judgeWithout('units.rs', 'template.rs', 'unit_system.rs');
   const dir = join(scratch, 'clean');
   expect(stage(dir, 'scaling', undefined, build).image).toMatch(/^sha256:[0-9a-f]{64}$/);
 });

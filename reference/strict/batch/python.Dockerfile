@@ -4,7 +4,7 @@ RUN python -m venv /env && /env/bin/pip install --disable-pip-version-check --re
 WORKDIR /case
 ARG TEST_TARGET
 COPY --chmod=0444 test.py /case/${TEST_TARGET}
-COPY --chmod=0444 bindings/*.py /trusted/
+COPY --chmod=0444 bindings/ /trusted/
 RUN find /case /trusted -type d -exec chmod 0555 {} +
 USER 65534:65534
 ENV PYTEST_DISABLE_PLUGIN_AUTOLOAD=1

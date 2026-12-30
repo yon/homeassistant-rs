@@ -272,7 +272,7 @@ reference-strict: ## Run unchanged HA tests against an isolated Rust commit (CAN
 	bun reference/strict/run.ts "$(or $(CANDIDATE),.)"
 
 .PHONY: reference-strict-batch
-reference-strict-batch: ## Prove a pinned batch (BATCH=units, template or scaling; CANDIDATE=checkout)
+reference-strict-batch: ## Prove a pinned batch (BATCH=units, template, scaling or unit-system; CANDIDATE=checkout)
 	bun reference/strict/batch/run.ts --suite "$(or $(BATCH),units)" --candidate "$(or $(CANDIDATE),.)" --output "$(or $(BATCH_RESULT),strict-batch-result.json)" $(if $(STOCK_TRACE),--stock-trace "$(STOCK_TRACE)") $(if $(UPSTREAM),--upstream "$(UPSTREAM)")
 
 .PHONY: reference-watch

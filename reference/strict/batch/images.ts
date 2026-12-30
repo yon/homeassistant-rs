@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import pin from '../../manifest.json';
+import type { CohortCase } from './cohort';
 import { sha256 } from './evidence';
 import { type Suite, selectSuite, suiteInfo } from './suites';
 
@@ -35,6 +36,15 @@ function build(dir: string, kind: 'python' | 'rust', labels: Record<string, stri
   return image;
 }
 
+function pytestBindingBytes(file: string) {
+  const bytes = readFileSync(trusted(file));
+  if (file !== 'unit-system-plan.json') return bytes;
+  // Only selection data crosses into pytest. The host judge keeps the full plan.
+  const { cohort } = JSON.parse(bytes.toString()) as { cohort: readonly CohortCase[] };
+  const selection = cohort.map(({ nodeId, credit }) => ({ nodeId, credit }));
+  return Buffer.from(JSON.stringify({ cohort: selection }, null, 2) + '\n');
+}
+
 export function buildPytest(dir: string, stockCore: string, suite: Suite) {
   const { target, testDigest } = suiteInfo(suite);
   const test = git(stockCore, 'show', `${pin.commit}:${target}`);
@@ -47,9 +57,11 @@ export function buildPytest(dir: string, stockCore: string, suite: Suite) {
   assert.equal(deps.length, packages.length, 'Unexpected strict Python package inventory');
   stage(dir, 'requirements.txt', deps.join('\n') + '\n');
   stage(dir, 'test.py', test);
-  const fileName = { units: 'unit_conversion.py', template: 'template_binding.py', scaling: 'scaling_binding.py' }[suite];
-  const binding = Object.fromEntries(['plugin.py', fileName].map((file) => {
-    const bytes = readFileSync(trusted(file));
+  const fileName = { units: 'unit_conversion.py', template: 'template_binding.py', scaling: 'scaling_binding.py', 'unit-system': 'unit_system_binding.py' }[suite];
+  const files = ['plugin.py', fileName];
+  if (suite === 'unit-system') files.push('unit-system-plan.json');
+  const binding = Object.fromEntries(files.map((file) => {
+    const bytes = pytestBindingBytes(file);
     stage(dir, `bindings/${file}`, bytes);
     return [file, sha256(bytes)];
   }));
@@ -57,7 +69,7 @@ export function buildPytest(dir: string, stockCore: string, suite: Suite) {
 }
 
 export function applyMutation(path: string, source: string, mutation: Mutation, suite: Suite = 'units') {
-  const directory = suite === 'template' ? 'template_validation' : 'units';
+  const directory = { units: 'units', template: 'template_validation', scaling: null, 'unit-system': 'unit_system' }[suite];
   const selected = suite === 'scaling' ? path === `${core}/src/scaling.rs` : path.startsWith(`${core}/src/${directory}/`);
   assert(path === mutation.path && selected &&
     /^crates\/ha-core\/src\/[\w/]+\.rs$/.test(path) && !path.includes('//'),
@@ -69,7 +81,7 @@ export function applyMutation(path: string, source: string, mutation: Mutation, 
 }
 
 export function buildRust(dir: string, candidate: string, revision: string, suite: Suite, mutation?: Mutation) {
-  const adapterFile = { units: 'units.rs', template: 'template.rs', scaling: 'scaling.rs' }[selectSuite(suite)];
+  const adapterFile = { units: 'units.rs', template: 'template.rs', scaling: 'scaling.rs', 'unit-system': 'unit_system.rs' }[selectSuite(suite)];
   const trustedWorkspace = readFileSync(trusted('../../../Cargo.toml'), 'utf8');
   assert.equal(git(candidate, 'show', `${revision}:Cargo.toml`).toString(), trustedWorkspace, 'Candidate changed workspace dependencies');
   stage(dir, 'Cargo.toml', trustedWorkspace.replace(/members = \[[^\]]*\]/, 'members = ["crates/ha-core"]'));
