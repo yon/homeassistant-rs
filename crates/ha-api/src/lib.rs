@@ -22,7 +22,7 @@ use axum::{
 };
 use dashmap::DashMap;
 use ha_components::SystemLog;
-use ha_config::CoreConfig;
+use ha_config::{ConfigApiResponse, ConfigApiSurface, CoreConfig};
 use ha_config_entries::ConfigEntries;
 use ha_core::{Context, EntityId, Event};
 use ha_event_bus::EventBus;
@@ -94,47 +94,6 @@ pub struct AppState {
 #[derive(Serialize)]
 struct ApiStatus {
     message: &'static str,
-}
-
-/// Configuration response - matches HA's /api/config response
-#[derive(Serialize)]
-struct ConfigResponse {
-    allowlist_external_dirs: Vec<String>,
-    allowlist_external_urls: Vec<String>,
-    components: Vec<String>,
-    config_dir: String,
-    config_source: String,
-    country: Option<String>,
-    currency: String,
-    debug: bool,
-    elevation: i32,
-    external_url: Option<String>,
-    internal_url: Option<String>,
-    language: String,
-    latitude: f64,
-    location_name: String,
-    longitude: f64,
-    radius: i32,
-    recovery_mode: bool,
-    safe_mode: bool,
-    state: &'static str,
-    time_zone: String,
-    unit_system: UnitSystemResponse,
-    version: String,
-    whitelist_external_dirs: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct UnitSystemResponse {
-    length: String,
-    accumulated_precipitation: String,
-    mass: String,
-    pressure: String,
-    temperature: String,
-    volume: String,
-    wind_speed: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    area: Option<String>,
 }
 
 /// State response for a single entity
@@ -336,44 +295,12 @@ async fn get_onboarding() -> Json<Vec<OnboardingStepResponse>> {
 }
 
 /// GET /api/config - Returns configuration
-async fn get_config(State(state): State<AppState>) -> Json<ConfigResponse> {
-    let config = &state.config;
-    let unit_system = config.unit_system();
-
-    Json(ConfigResponse {
-        allowlist_external_dirs: config.allowlist_external_dirs.clone(),
-        allowlist_external_urls: config.allowlist_external_urls.clone(),
-        components: (*state.components).clone(),
-        config_dir: "/config".to_string(),
-        config_source: "yaml".to_string(),
-        country: config.country.clone(),
-        currency: config.currency.clone(),
-        debug: false,
-        elevation: config.elevation,
-        external_url: config.external_url.clone(),
-        internal_url: config.internal_url.clone(),
-        language: config.language.clone(),
-        latitude: config.latitude,
-        location_name: config.name.clone(),
-        longitude: config.longitude,
-        radius: config.radius,
-        recovery_mode: false,
-        safe_mode: false,
-        state: "RUNNING",
-        time_zone: config.time_zone.clone(),
-        unit_system: UnitSystemResponse {
-            length: unit_system.length.clone(),
-            accumulated_precipitation: unit_system.accumulated_precipitation.clone(),
-            mass: unit_system.mass.clone(),
-            pressure: unit_system.pressure.clone(),
-            temperature: unit_system.temperature.clone(),
-            volume: unit_system.volume.clone(),
-            wind_speed: unit_system.wind_speed.clone(),
-            area: unit_system.area.clone(),
-        },
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        whitelist_external_dirs: config.allowlist_external_dirs.clone(),
-    })
+async fn get_config(State(state): State<AppState>) -> Json<ConfigApiResponse> {
+    Json(state.config.public_api_response(
+        env!("CARGO_PKG_VERSION"),
+        &state.components,
+        ConfigApiSurface::Rest,
+    ))
 }
 
 /// GET /api/states - Returns all entity states
@@ -905,6 +832,8 @@ async fn save_config_entry_from_flow(
 
 #[cfg(test)]
 mod tests {
+    mod config_privacy;
+
     use super::*;
 
     use axum::body::Body;
@@ -991,6 +920,35 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rest_config_retains_latitude_with_a_quoted_wide_radius() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let yaml = ha_config::load_yaml_string(
+            config_dir.path(),
+            "homeassistant:\n  radius: \"18446744073709551615\"\n  latitude: -23.45\n",
+            "configuration.yaml",
+        )
+        .unwrap();
+        let mut state = create_test_state();
+        state.config = Arc::new(CoreConfig::from_yaml(&yaml).unwrap());
+        let response = create_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["radius"].as_u64(), Some(u64::MAX));
+        assert_eq!(json["latitude"], -23.45);
     }
 
     #[tokio::test]

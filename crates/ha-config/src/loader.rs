@@ -10,6 +10,7 @@
 //! - `!env_var VAR` - Environment variable substitution
 
 use crate::error::{ConfigError, ConfigResult};
+use crate::location_yaml::Scope;
 use crate::secrets::Secrets;
 use serde_yaml::Value;
 use std::collections::HashSet;
@@ -51,7 +52,15 @@ impl YamlLoader {
 
     /// Load and process a YAML file
     pub fn load_file(&mut self, path: impl AsRef<Path>) -> ConfigResult<Value> {
-        let path = self.resolve_path(path.as_ref());
+        self.load_scoped_file(path.as_ref(), Scope::Other)
+    }
+
+    pub(crate) fn load_core_config(&mut self) -> ConfigResult<Value> {
+        self.load_scoped_file(Path::new("configuration.yaml"), Scope::Document)
+    }
+
+    fn load_scoped_file(&mut self, path: &Path, scope: Scope) -> ConfigResult<Value> {
+        let path = self.resolve_path(path);
         debug!("Loading YAML file: {:?}", path);
 
         // Check for circular includes
@@ -65,7 +74,7 @@ impl YamlLoader {
         })?;
 
         self.include_stack.insert(path.clone());
-        let result = self.load_string(&content, &path);
+        let result = self.load_scoped_string(&content, &path, scope);
         self.include_stack.remove(&path);
 
         result
@@ -73,23 +82,47 @@ impl YamlLoader {
 
     /// Load and process YAML from a string
     pub fn load_string(&mut self, content: &str, source_path: &Path) -> ConfigResult<Value> {
-        let value: Value = serde_yaml::from_str(content).map_err(|e| ConfigError::ParseYaml {
-            path: source_path.to_path_buf(),
-            source: e,
-        })?;
+        self.load_scoped_string(content, source_path, Scope::Other)
+    }
 
-        self.process_value(value, source_path)
+    fn load_scoped_string(
+        &mut self,
+        content: &str,
+        source_path: &Path,
+        scope: Scope,
+    ) -> ConfigResult<Value> {
+        let mut value: Value =
+            serde_yaml::from_str(content).map_err(|e| ConfigError::ParseYaml {
+                path: source_path.to_path_buf(),
+                source: e,
+            })?;
+        scope
+            .normalize(content, &mut value)
+            .map_err(|reason| ConfigError::ValidationFailed {
+                message: format!("{reason} in {}", source_path.display()),
+            })?;
+
+        self.process_value(value, source_path, scope)
     }
 
     /// Process a YAML value, handling custom tags
-    fn process_value(&mut self, value: Value, source_path: &Path) -> ConfigResult<Value> {
+    fn process_value(
+        &mut self,
+        value: Value,
+        source_path: &Path,
+        scope: Scope,
+    ) -> ConfigResult<Value> {
         match value {
-            Value::Tagged(tagged) => self.process_tagged(*tagged, source_path),
+            Value::Tagged(tagged) => self.process_tagged(*tagged, source_path, scope),
             Value::Mapping(map) => {
                 let mut result = serde_yaml::Mapping::new();
                 for (k, v) in map {
-                    let processed_key = self.process_value(k, source_path)?;
-                    let processed_value = self.process_value(v, source_path)?;
+                    let child_scope = match &k {
+                        Value::String(key) => scope.child(key),
+                        _ => Scope::Other,
+                    };
+                    let processed_key = self.process_value(k, source_path, Scope::Other)?;
+                    let processed_value = self.process_value(v, source_path, child_scope)?;
                     result.insert(processed_key, processed_value);
                 }
                 Ok(Value::Mapping(result))
@@ -97,7 +130,7 @@ impl YamlLoader {
             Value::Sequence(seq) => {
                 let result: ConfigResult<Vec<Value>> = seq
                     .into_iter()
-                    .map(|v| self.process_value(v, source_path))
+                    .map(|v| self.process_value(v, source_path, Scope::Other))
                     .collect();
                 Ok(Value::Sequence(result?))
             }
@@ -110,36 +143,36 @@ impl YamlLoader {
         &mut self,
         tagged: serde_yaml::value::TaggedValue,
         source_path: &Path,
+        scope: Scope,
     ) -> ConfigResult<Value> {
         let tag = tagged.tag.to_string();
         let value = tagged.value;
 
-        trace!("Processing tag '{}' with value {:?}", tag, value);
+        trace!("Processing tag '{}'", tag);
 
         match tag.as_str() {
-            "!include" => self.process_include(value, source_path),
+            "!include" => {
+                let include_path = self.value_to_path(&value, source_path)?;
+                debug!("Including file: {:?}", include_path);
+                self.load_scoped_file(&include_path, scope)
+            }
             "!include_dir_list" => self.process_include_dir_list(value, source_path),
             "!include_dir_merge_list" => self.process_include_dir_merge_list(value, source_path),
-            "!include_dir_named" => self.process_include_dir_named(value, source_path),
-            "!include_dir_merge_named" => self.process_include_dir_merge_named(value, source_path),
+            "!include_dir_named" => self.process_include_dir_named(value, source_path, scope),
+            "!include_dir_merge_named" => {
+                self.process_include_dir_merge_named(value, source_path, scope)
+            }
             "!secret" => self.process_secret(value),
             "!env_var" => self.process_env_var(value),
             _ => {
                 // Unknown tag, keep it as-is but process the inner value
-                let processed = self.process_value(value, source_path)?;
+                let processed = self.process_value(value, source_path, Scope::Other)?;
                 Ok(Value::Tagged(Box::new(serde_yaml::value::TaggedValue {
                     tag: tagged.tag,
                     value: processed,
                 })))
             }
         }
-    }
-
-    /// Process !include tag
-    fn process_include(&mut self, value: Value, source_path: &Path) -> ConfigResult<Value> {
-        let include_path = self.value_to_path(&value, source_path)?;
-        debug!("Including file: {:?}", include_path);
-        self.load_file(&include_path)
     }
 
     /// Process !include_dir_list tag - include all YAML files as a list
@@ -190,6 +223,7 @@ impl YamlLoader {
         &mut self,
         value: Value,
         source_path: &Path,
+        scope: Scope,
     ) -> ConfigResult<Value> {
         let dir_path = self.value_to_path(&value, source_path)?;
         debug!("Including directory as named mapping: {:?}", dir_path);
@@ -203,7 +237,7 @@ impl YamlLoader {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_string();
-            let content = self.load_file(&file)?;
+            let content = self.load_scoped_file(&file, scope.child(&name))?;
             result.insert(Value::String(name), content);
         }
 
@@ -215,6 +249,7 @@ impl YamlLoader {
         &mut self,
         value: Value,
         source_path: &Path,
+        scope: Scope,
     ) -> ConfigResult<Value> {
         let dir_path = self.value_to_path(&value, source_path)?;
         debug!("Including directory as merged mapping: {:?}", dir_path);
@@ -223,7 +258,7 @@ impl YamlLoader {
         let mut result = serde_yaml::Mapping::new();
 
         for file in files {
-            let content = self.load_file(&file)?;
+            let content = self.load_scoped_file(&file, scope)?;
             if let Value::Mapping(map) = content {
                 for (k, v) in map {
                     result.insert(k, v);
@@ -276,7 +311,7 @@ impl YamlLoader {
             }
             Err(_) => {
                 if let Some(default) = default_value {
-                    debug!("Using default for env var {}: {}", var_name, default);
+                    debug!("Using default for env var {}", var_name);
                     Ok(Value::String(default))
                 } else {
                     Err(ConfigError::EnvVarNotFound {

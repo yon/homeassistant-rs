@@ -24,6 +24,8 @@ use crate::AppState;
 // Re-export public types for external use and tests
 #[allow(unused_imports)]
 pub use connection::ActiveConnection;
+#[cfg(test)]
+pub(crate) use dispatch::handle_message;
 #[allow(unused_imports)]
 pub use types::{
     AuthInvalidMessage, AuthOkMessage, AuthRequiredMessage, EntityIds, ErrorInfo, EventMessage,
