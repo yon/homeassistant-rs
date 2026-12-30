@@ -1,9 +1,10 @@
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
 import type { Exchange, Observation, StrictRun } from './evidence';
-import { bindRustReply, readUnitMessage, rustRequest } from './protocol';
+import { bindRustReply, readBatchMessage, rustRequest } from './protocol';
+import type { Suite } from './suites';
 
-export type RelayPlan = Pick<StrictRun, 'runId' | 'revision' | 'pythonImage' | 'rustImage' | 'rustInstance'> & { timeoutMs: number };
+export type RelayPlan = Pick<StrictRun, 'runId' | 'revision' | 'pythonImage' | 'rustImage' | 'rustInstance'> & { timeoutMs: number; suite?: Suite };
 export type Lane = {
   lines: AsyncIterable<string>;
   write: (line: string) => Promise<void>;
@@ -47,13 +48,14 @@ async function drive(plan: RelayPlan, pytest: Lane, rust: Lane, record: (exchang
   const observationLines: string[] = [];
   const exchanges: Exchange[] = [];
   const replies = rust.lines[Symbol.asyncIterator]();
+  const suite = plan.suite ?? 'units';
   let ended = false;
   let bootstrapped = false;
   let inventoried = false;
   for await (const line of pytest.lines) {
     signal.throwIfAborted();
     assert(!ended, 'Output followed the pytest end record');
-    const message = readUnitMessage(line, plan.runId);
+    const message = readBatchMessage(line, plan.runId, suite);
     assert(message.kind !== 'reply', 'Unexpected reply from pytest');
     if (message.kind === 'call') {
       if (message.op === 'units.catalog') {
@@ -74,7 +76,7 @@ async function drive(plan: RelayPlan, pytest: Lane, rust: Lane, record: (exchang
       await pytest.write(replyLine);
     } else {
       if (message.kind === 'inventory') {
-        assert(bootstrapped && !inventoried && message.cases.length > 0, 'Unexpected or empty pytest inventory');
+        assert((suite === 'template' || bootstrapped) && !inventoried && message.cases.length > 0, 'Unexpected or empty pytest inventory');
         inventoried = true;
       } else if (message.kind === 'end') {
         assert(inventoried, 'Pytest ended before completing setup and inventory');

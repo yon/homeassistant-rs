@@ -1,27 +1,49 @@
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import type { Readable } from 'node:stream';
-import { target } from './images';
+import { suiteInfo } from './suites';
 import type { Launch, RelayPlan } from './relay';
 
 const isolated = ['run', '--pull=never', '--rm', '--network=none', '--read-only', '--cap-drop=ALL',
   '--security-opt=no-new-privileges', '--pids-limit=32', '--memory=256m', '--tmpfs=/tmp:rw,noexec,size=8m'];
 const lineLimit = 1024 * 1024;
 const streamLimit = 32 * lineLimit;
-const caughtCoreImport = `
-import pytest, runpy
+const caughtCoreImport = (name: string) => `
+import importlib, pytest, runpy
+name = ${JSON.stringify(name)}
 main = pytest.main
 def attempt(*args, **kwargs):
     try:
-        import homeassistant.core
+        importlib.import_module(name)
     except ModuleNotFoundError as error:
-        if error.name != "homeassistant.core":
+        if error.name != name:
             raise
         return main(*args, **kwargs)
     raise AssertionError("Python Core was importable")
 pytest.main = attempt
 runpy.run_path("/trusted/plugin.py", run_name="__main__")
 `;
+
+const caughtBindingError = `
+import pytest, runpy, sys
+from types import SimpleNamespace
+main = pytest.main
+def attempt(*args, **kwargs):
+    driver = kwargs["plugins"][0]
+    validators = sys.modules["homeassistant.components.template.validators"]
+    validate = validators.string(SimpleNamespace(entity_id="test.test"), "state")
+    try:
+        validate(object())
+    except driver.binding.BindingError as error:
+        if str(error) != "unsupported template input: object":
+            raise
+        return main(*args, **kwargs)
+    raise AssertionError("Template binding accepted an unsupported value")
+pytest.main = attempt
+runpy.run_path("/trusted/plugin.py", run_name="__main__")
+`;
+
+export type Control = 'caught-core' | 'caught-binding';
 
 async function* lines(stream: Readable) {
   const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -44,12 +66,13 @@ async function* lines(stream: Readable) {
   assert(partial.length === 0, 'Lane EOF: incomplete JSONL record');
 }
 
-export function launchContainers(plan: RelayPlan, control?: 'caught-core'): Launch {
+export function launchContainers(plan: RelayPlan, control?: Control): Launch {
+  const { target, coreProbe } = suiteInfo(plan.suite ?? 'units');
   return (role, image) => {
     const name = role === 'pytest' ? `batch-pytest-${plan.runId}` : `batch-rust-${plan.rustInstance}`;
     const args = role === 'pytest' ? ['--lane', 'strict', '--run-id', plan.runId, '--root', '/case', '--', target] : [];
-    const entry = role === 'pytest' && control === 'caught-core'
-      ? ['--entrypoint', '/env/bin/python', image, '-IB', '-c', caughtCoreImport] : [image];
+    const entry = role === 'pytest' && control
+      ? ['--entrypoint', '/env/bin/python', image, '-IB', '-c', control === 'caught-core' ? caughtCoreImport(coreProbe) : caughtBindingError] : [image];
     const child = spawn('docker', [...isolated, '--name', name, '-i', ...entry, ...args], { stdio: ['pipe', 'pipe', 'inherit'] });
     // A failing client may close stdin before the current write completes.
     let inputError: Error | undefined;

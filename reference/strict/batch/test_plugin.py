@@ -1,5 +1,6 @@
 """Exercise the batch CLI with an external, scripted peer."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -26,17 +27,69 @@ def reply(case, seq, result, **override):
             "seq": seq, "result": result, **override}
 
 
-def command(tmp_path, source, *, lane="strict", path=NODE):
+def stock_json_launcher(tmp_path, mode):
+    # Synthetic distribution and loader. Neither real JSON package is installed here.
+    site = tmp_path / "stock-site"
+    metadata = site / "meteorjson_orjson-0.dist-info"
+    metadata.mkdir(parents=True)
+    (metadata / "METADATA").write_text("Name: meteorjson-orjson\nVersion: 0\n", encoding="utf-8")
+    origin = site / ("orjson" if mode == "broken" else "_meteorjson_orjson/orjson") / "__init__.py"
+    origin.parent.mkdir(parents=True)
+    origin.touch()
+    log = tmp_path / "orjson-loader.log"
+    log.touch()
+    return dedent(f'''\
+        from importlib.abc import Loader, MetaPathFinder
+        from importlib.util import spec_from_file_location
+        from types import ModuleType
+
+        def record(call):
+            with open({str(log)!r}, "a", encoding="utf-8") as stream:
+                stream.write(call + "\\n")
+
+        class OrjsonLoader(Loader):
+            def create_module(self, spec):
+                record("create_module")
+                return None
+
+            def exec_module(self, module):
+                record("exec_module")
+                if {mode == "active"!r}:
+                    sys.modules["orjson"] = sys.modules["meteorjson"]
+
+        class OrjsonFinder(MetaPathFinder):
+            def find_spec(self, fullname, path=None, target=None):
+                if fullname == "orjson":
+                    return spec_from_file_location(fullname, {str(origin)!r}, loader=OrjsonLoader())
+                return None
+
+        assert "orjson" not in sys.modules
+        sys.path.insert(0, {str(site)!r})
+        sys.modules["meteorjson"] = ModuleType("meteorjson")
+        sys.meta_path.insert(0, OrjsonFinder())
+        ''')
+
+
+def command(tmp_path, source, *, lane="strict", path=NODE, stock_redirect=None):
     root = tmp_path / "suite"
     test = root / path
     test.parent.mkdir(parents=True, exist_ok=True)
     test.write_text(dedent(source), encoding="utf-8")
-    return [sys.executable, "-IB", str(PLUGIN), "--lane", lane, "--run-id", RUN,
+    # Only this test process authorizes the reduced fixture, never the shipped CLI.
+    digest = hashlib.sha256(test.read_bytes()).hexdigest()
+    stock_json = stock_json_launcher(tmp_path, stock_redirect) if stock_redirect else ""
+    launcher = (
+        f"import sys; sys.path.insert(0, {str(PLUGIN.parent)!r}); import plugin\n"
+        f"plugin.APPROVED_SOURCES = {{**plugin.APPROVED_SOURCES, {NODE!r}: {digest!r}}}\n"
+        f"{stock_json}"
+        "sys.exit(plugin.main())"
+    )
+    return [sys.executable, "-IB", "-c", launcher, "--lane", lane, "--run-id", RUN,
             "--root", str(root), "--", path], root
 
 
-def run(tmp_path, source, replies=(), *, lane="strict", env=None):
-    args, root = command(tmp_path, source, lane=lane)
+def run(tmp_path, source, replies=(), *, lane="strict", env=None, stock_redirect=None):
+    args, root = command(tmp_path, source, lane=lane, stock_redirect=stock_redirect)
     child = subprocess.run(
         args,
         cwd=root, input="".join(json.dumps(row) + "\n" for row in replies),
@@ -330,7 +383,7 @@ def test_stock_records_only_public_outputs_without_replacing_them(tmp_path):
             assert fn(2) == 42
             with pytest.raises(TypeError, match="stock example"):
                 fn(0)
-        ''', lane="stock")
+        ''', lane="stock", stock_redirect="active")
     assert status == 0
     assert not events(rows, "call")
     assert [(x["op"], x["result"]) for x in events(rows, "trace")] == [
@@ -338,3 +391,17 @@ def test_stock_records_only_public_outputs_without_replacing_them(tmp_path):
         ("units.factory", {"ok": 42}),
         ("units.factory", {"error": {"code": "TypeError", "detail": "stock example"}}),
     ]
+
+
+@pytest.mark.parametrize(("mode", "loader_calls"), [
+    ("broken", []),
+    ("wrong-identity", ["create_module", "exec_module"]),
+])
+def test_stock_rejects_a_broken_json_redirect_before_collection(tmp_path, mode, loader_calls):
+    status, rows = run(tmp_path, '''\
+        raise AssertionError("stock fixture must not be collected")
+        ''', lane="stock", stock_redirect=mode)
+    assert status == 1
+    assert rows == [{"v": 1, "kind": "end", "run_id": RUN, "status": 1,
+                     "imports": [], "errors": ["Upstream JSON redirect is not active"]}]
+    assert (tmp_path / "orjson-loader.log").read_text(encoding="utf-8").splitlines() == loader_calls

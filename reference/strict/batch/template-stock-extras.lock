@@ -1,0 +1,6 @@
+# Stock template tests only. The pinned upstream tests/components/conftest.py
+# imports aiohasupervisor; its dependencies are already in requirements.lock.
+# Version: upstream homeassistant/package_constraints.txt at the reference pin.
+aiohasupervisor==0.11.0 \
+    --hash=sha256:7afdfe309f3a1204aee450160845dc79cbc145ad40a976c76b153adf60e00b44 \
+    --hash=sha256:e53651e335c2a016aef53b633958415ecc60861b0a1464a756d20c891fa398f3

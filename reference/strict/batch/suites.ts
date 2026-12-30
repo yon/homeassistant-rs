@@ -1,0 +1,24 @@
+import { strict as assert } from 'node:assert';
+
+const suites = {
+  units: {
+    target: 'tests/util/test_unit_conversion.py',
+    testDigest: '0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d',
+    cases: 256, metadata: 31, calls: 2590, coreProbe: 'homeassistant.core',
+  },
+  template: {
+    target: 'tests/components/template/test_validators.py',
+    testDigest: 'c67a1050b00b6091ea19e5732d32c8ab1d80b7dc01a22c9b14ab4d8a89eebaf8',
+    // The template binding provides an annotation-only homeassistant.core module.
+    cases: 879, metadata: 0, calls: 881, coreProbe: 'homeassistant.config',
+  },
+} as const;
+
+export type Suite = keyof typeof suites;
+
+export function selectSuite(suite: string): Suite {
+  assert(suite === 'units' || suite === 'template', 'Unknown batch suite');
+  return suite;
+}
+
+export const suiteInfo = (suite: Suite) => suites[selectSuite(suite)];

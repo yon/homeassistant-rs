@@ -4,9 +4,8 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import pin from '../../manifest.json';
 import { sha256 } from './evidence';
+import { type Suite, suiteInfo } from './suites';
 
-export const target = 'tests/util/test_unit_conversion.py';
-export const testDigest = '0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d';
 const trusted = (...parts: string[]) => join(import.meta.dir, ...parts);
 const core = 'crates/ha-core';
 
@@ -23,12 +22,12 @@ function stage(dir: string, path: string, bytes: Uint8Array | string) {
   writeFileSync(output, bytes);
 }
 
-function build(dir: string, kind: 'python' | 'rust', labels: Record<string, string>) {
+function build(dir: string, kind: 'python' | 'rust', labels: Record<string, string>, args: string[] = []) {
   copyFileSync(trusted(`${kind}.Dockerfile`), join(dir, 'Dockerfile'));
   const iid = `${dir}.iid`;
   // Only pinned dependency provisioning uses the network. The Rust compile
   // step is offline, and neither runtime can access build or stock files.
-  execFileSync('docker', ['build', '--iidfile', iid,
+  execFileSync('docker', ['build', '--iidfile', iid, ...args,
     ...Object.entries(labels).flatMap(([key, value]) => ['--label', `ha.batch.${key}=${value}`]), dir],
   { stdio: ['ignore', 2, 2], timeout: 600_000 });
   const image = readFileSync(iid, 'utf8').trim();
@@ -36,33 +35,39 @@ function build(dir: string, kind: 'python' | 'rust', labels: Record<string, stri
   return image;
 }
 
-export function buildPytest(dir: string, stockCore: string) {
+export function buildPytest(dir: string, stockCore: string, suite: Suite) {
+  const { target, testDigest } = suiteInfo(suite);
   const test = git(stockCore, 'show', `${pin.commit}:${target}`);
   assert.equal(sha256(test), testDigest, 'Wrong pinned upstream test digest');
   const lock = readFileSync(trusted('../../requirements.lock'), 'utf8');
   assert.equal(sha256(lock), pin.lockSha256, 'Wrong pinned dependency lock');
-  const deps = lock.split(/\n(?=\S)/).filter(value => /^(pytest|pluggy|iniconfig|packaging|pygments)==/.test(value));
-  assert.equal(deps.length, 5, 'Unexpected strict Python package inventory');
+  const packages = ['pytest', 'pluggy', 'iniconfig', 'packaging', 'pygments'];
+  if (suite === 'template') packages.push('pytest-asyncio');
+  const deps = lock.split(/\n(?=\S)/).filter(value => packages.includes(value.split('==')[0]));
+  assert.equal(deps.length, packages.length, 'Unexpected strict Python package inventory');
   stage(dir, 'requirements.txt', deps.join('\n') + '\n');
-  stage(dir, 'test_unit_conversion.py', test);
-  const binding = Object.fromEntries(['plugin.py', 'unit_conversion.py'].map((file) => {
+  stage(dir, 'test.py', test);
+  const fileName = suite === 'template' ? 'template_binding.py' : 'unit_conversion.py';
+  const binding = Object.fromEntries(['plugin.py', fileName].map((file) => {
     const bytes = readFileSync(trusted(file));
-    stage(dir, file, bytes);
+    stage(dir, `bindings/${file}`, bytes);
     return [file, sha256(bytes)];
   }));
-  return { image: build(dir, 'python', { test: testDigest, lock: pin.lockSha256 }), binding };
+  return { image: build(dir, 'python', { test: testDigest, lock: pin.lockSha256 }, ['--build-arg', `TEST_TARGET=${target}`]), binding };
 }
 
-export function applyMutation(path: string, source: string, mutation: Mutation) {
-  assert(path === mutation.path && /^crates\/ha-core\/src\/units\/[\w/]+\.rs$/.test(path) && !path.includes('//'),
-    'Mutation must target production Rust unit behavior');
+export function applyMutation(path: string, source: string, mutation: Mutation, suite: Suite = 'units') {
+  const directory = suite === 'template' ? 'template_validation' : 'units';
+  assert(path === mutation.path && path.startsWith(`${core}/src/${directory}/`) &&
+    /^crates\/ha-core\/src\/[\w/]+\.rs$/.test(path) && !path.includes('//'),
+    'Mutation must target the selected production Rust behavior');
   assert.equal(sha256(source), mutation.sourceSha256, 'Wrong reviewed mutation source digest');
   assert(mutation.before.length > 0 && mutation.before !== mutation.after, 'Missing Rust behavior mutation');
   assert.equal(source.split(mutation.before).length, 2, 'Reviewed mutation must match exactly once');
   return source.replace(mutation.before, () => mutation.after);
 }
 
-export function buildRust(dir: string, candidate: string, revision: string, mutation?: Mutation) {
+export function buildRust(dir: string, candidate: string, revision: string, suite: Suite, mutation?: Mutation) {
   const trustedWorkspace = readFileSync(trusted('../../../Cargo.toml'), 'utf8');
   assert.equal(git(candidate, 'show', `${revision}:Cargo.toml`).toString(), trustedWorkspace, 'Candidate changed workspace dependencies');
   stage(dir, 'Cargo.toml', trustedWorkspace.replace(/members = \[[^\]]*\]/, 'members = ["crates/ha-core"]'));
@@ -79,15 +84,21 @@ export function buildRust(dir: string, candidate: string, revision: string, muta
       `Unexpected candidate source path: ${path}`);
     const source = git(candidate, 'show', `${revision}:${path}`);
     if (path === mutation?.path) {
-      stage(dir, path, applyMutation(path, source.toString(), mutation));
+      stage(dir, path, applyMutation(path, source.toString(), mutation, suite));
       applied = true;
     } else {
       stage(dir, path, source);
     }
   }
   assert.equal(applied, mutation !== undefined, 'Missing reviewed production Rust mutation target');
-  const adapter = readFileSync(trusted('units.rs'));
-  stage(dir, `${core}/examples/unit_batch/units.rs`, adapter);
-  const image = build(dir, 'rust', { revision, adapter: sha256(adapter), mutation: mutation ? sha256(JSON.stringify(mutation)) : 'clean' });
-  return { image, adapter: sha256(adapter) };
+  const adapters = Object.fromEntries(['units.rs', 'template.rs'].map((file) => {
+    const bytes = readFileSync(trusted(file));
+    stage(dir, `${core}/examples/unit_batch/${file}`, bytes);
+    return [file, sha256(bytes)];
+  }));
+  const entry = readFileSync(trusted('main.rs'));
+  stage(dir, `${core}/examples/unit_batch.rs`, entry);
+  const sources = { ...adapters, 'main.rs': sha256(entry) };
+  const image = build(dir, 'rust', { revision, adapters: sha256(JSON.stringify(sources)), mutation: mutation ? sha256(JSON.stringify(mutation)) : 'clean' });
+  return { image, adapter: adapters['units.rs'], adapters: sources };
 }
