@@ -12,12 +12,17 @@ const suites = {
     // The template binding provides an annotation-only homeassistant.core module.
     cases: 879, metadata: 0, calls: 881, coreProbe: 'homeassistant.config',
   },
+  scaling: {
+    target: 'tests/util/test_scaling.py',
+    testDigest: '9dcce215b15992bd8db450112d0f02413eeb092d30d520b4e70c2f55f881f742',
+    cases: 60, metadata: 0, calls: 87, coreProbe: 'homeassistant.core',
+  },
 } as const;
 
 export type Suite = keyof typeof suites;
 
 export function selectSuite(suite: string): Suite {
-  assert(suite === 'units' || suite === 'template', 'Unknown batch suite');
+  assert(suite === 'units' || suite === 'template' || suite === 'scaling', 'Unknown batch suite');
   return suite;
 }
 

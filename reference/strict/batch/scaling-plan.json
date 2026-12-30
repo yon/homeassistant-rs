@@ -1,0 +1,97 @@
+{
+  "stockContentSha256": "e5aabc10cf24083baec2101b3aca586108199304a6b30a3746a5b17f226bd568",
+  "tolerance": [],
+  "faults": [
+    {
+      "kind": "states",
+      "nodeId": "tests/util/test_scaling.py::test_states_in_range[input_range0-10]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_scaling.py",
+        "line": 273
+      },
+      "changed": {
+        "ok": {
+          "kind": "int",
+          "value": "9"
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/scaling.rs",
+        "sourceSha256": "b54f9e55dbfb46be52db95112ac6c7b89adae8d08ff70504f6dde5376e86c6bf",
+        "before": "        self.states",
+        "after": "        if self.offset == 0.0 && self.states == 10.0 {\n            self.states - 1.0\n        } else {\n            self.states\n        }"
+      }
+    },
+    {
+      "kind": "int_states",
+      "nodeId": "tests/util/test_scaling.py::test_int_states_in_range[input_range3-3]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_scaling.py",
+        "line": 290
+      },
+      "changed": {
+        "ok": {
+          "kind": "int",
+          "value": "4"
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/scaling.rs",
+        "sourceSha256": "b54f9e55dbfb46be52db95112ac6c7b89adae8d08ff70504f6dde5376e86c6bf",
+        "before": "        checked_integer(self.states)",
+        "after": "        let count = if self.offset == 0.0 && self.states == 3.5 {\n            self.states.round()\n        } else {\n            self.states\n        };\n        checked_integer(count)"
+      }
+    },
+    {
+      "kind": "scale",
+      "nodeId": "tests/util/test_scaling.py::test_scale_to_ranged_value_large[50-127.5-128]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_scaling.py",
+        "line": 52
+      },
+      "changed": {
+        "ok": {
+          "kind": "float",
+          "value": "127.0"
+        }
+      },
+      "omittedAfterAssertion": [
+        2
+      ],
+      "mutation": {
+        "path": "crates/ha-core/src/scaling.rs",
+        "sourceSha256": "b54f9e55dbfb46be52db95112ac6c7b89adae8d08ff70504f6dde5376e86c6bf",
+        "before": "        finite_result(numerator / self.source.states + self.target.offset)",
+        "after": "        let result = numerator / self.source.states + self.target.offset;\n        if self.source.offset == 0.0\n            && self.source.states == 100.0\n            && self.target.offset == 0.0\n            && self.target.states == 255.0\n            && value == 50.0\n        {\n            finite_result(result.trunc())\n        } else {\n            finite_result(result)\n        }"
+      }
+    },
+    {
+      "kind": "scale_to_int",
+      "nodeId": "tests/util/test_scaling.py::test_ranged_value_to_int_range_large[1-0]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_scaling.py",
+        "line": 31
+      },
+      "changed": {
+        "ok": {
+          "kind": "int",
+          "value": "1"
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/scaling.rs",
+        "sourceSha256": "b54f9e55dbfb46be52db95112ac6c7b89adae8d08ff70504f6dde5376e86c6bf",
+        "before": "        let quotient = floor_div(numerator, self.source.states);",
+        "after": "        let quotient = if self.source.offset == 0.0\n            && self.source.states == 255.0\n            && self.target.offset == 0.0\n            && self.target.states == 100.0\n            && value == 1.0\n        {\n            (numerator / self.source.states).ceil()\n        } else {\n            floor_div(numerator, self.source.states)\n        };"
+      }
+    }
+  ]
+}
