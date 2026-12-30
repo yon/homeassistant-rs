@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import pin from '../../manifest.json';
 import { sha256 } from './evidence';
-import { type Suite, suiteInfo } from './suites';
+import { type Suite, selectSuite, suiteInfo } from './suites';
 
 const trusted = (...parts: string[]) => join(import.meta.dir, ...parts);
 const core = 'crates/ha-core';
@@ -42,12 +42,12 @@ export function buildPytest(dir: string, stockCore: string, suite: Suite) {
   const lock = readFileSync(trusted('../../requirements.lock'), 'utf8');
   assert.equal(sha256(lock), pin.lockSha256, 'Wrong pinned dependency lock');
   const packages = ['pytest', 'pluggy', 'iniconfig', 'packaging', 'pygments'];
-  if (suite === 'template') packages.push('pytest-asyncio');
+  if (suite !== 'units') packages.push('pytest-asyncio');
   const deps = lock.split(/\n(?=\S)/).filter(value => packages.includes(value.split('==')[0]));
   assert.equal(deps.length, packages.length, 'Unexpected strict Python package inventory');
   stage(dir, 'requirements.txt', deps.join('\n') + '\n');
   stage(dir, 'test.py', test);
-  const fileName = suite === 'template' ? 'template_binding.py' : 'unit_conversion.py';
+  const fileName = { units: 'unit_conversion.py', template: 'template_binding.py', scaling: 'scaling_binding.py' }[suite];
   const binding = Object.fromEntries(['plugin.py', fileName].map((file) => {
     const bytes = readFileSync(trusted(file));
     stage(dir, `bindings/${file}`, bytes);
@@ -58,7 +58,8 @@ export function buildPytest(dir: string, stockCore: string, suite: Suite) {
 
 export function applyMutation(path: string, source: string, mutation: Mutation, suite: Suite = 'units') {
   const directory = suite === 'template' ? 'template_validation' : 'units';
-  assert(path === mutation.path && path.startsWith(`${core}/src/${directory}/`) &&
+  const selected = suite === 'scaling' ? path === `${core}/src/scaling.rs` : path.startsWith(`${core}/src/${directory}/`);
+  assert(path === mutation.path && selected &&
     /^crates\/ha-core\/src\/[\w/]+\.rs$/.test(path) && !path.includes('//'),
     'Mutation must target the selected production Rust behavior');
   assert.equal(sha256(source), mutation.sourceSha256, 'Wrong reviewed mutation source digest');
@@ -68,6 +69,7 @@ export function applyMutation(path: string, source: string, mutation: Mutation, 
 }
 
 export function buildRust(dir: string, candidate: string, revision: string, suite: Suite, mutation?: Mutation) {
+  const adapterFile = { units: 'units.rs', template: 'template.rs', scaling: 'scaling.rs' }[selectSuite(suite)];
   const trustedWorkspace = readFileSync(trusted('../../../Cargo.toml'), 'utf8');
   assert.equal(git(candidate, 'show', `${revision}:Cargo.toml`).toString(), trustedWorkspace, 'Candidate changed workspace dependencies');
   stage(dir, 'Cargo.toml', trustedWorkspace.replace(/members = \[[^\]]*\]/, 'members = ["crates/ha-core"]'));
@@ -91,14 +93,12 @@ export function buildRust(dir: string, candidate: string, revision: string, suit
     }
   }
   assert.equal(applied, mutation !== undefined, 'Missing reviewed production Rust mutation target');
-  const adapters = Object.fromEntries(['units.rs', 'template.rs'].map((file) => {
-    const bytes = readFileSync(trusted(file));
-    stage(dir, `${core}/examples/unit_batch/${file}`, bytes);
-    return [file, sha256(bytes)];
-  }));
+  const adapterBytes = readFileSync(trusted(adapterFile));
+  stage(dir, `${core}/examples/unit_batch/selected.rs`, adapterBytes);
+  const adapter = sha256(adapterBytes);
   const entry = readFileSync(trusted('main.rs'));
   stage(dir, `${core}/examples/unit_batch.rs`, entry);
-  const sources = { ...adapters, 'main.rs': sha256(entry) };
-  const image = build(dir, 'rust', { revision, adapters: sha256(JSON.stringify(sources)), mutation: mutation ? sha256(JSON.stringify(mutation)) : 'clean' });
-  return { image, adapter: adapters['units.rs'], adapters: sources };
+  const adapters = { [adapterFile]: adapter, 'main.rs': sha256(entry) };
+  const image = build(dir, 'rust', { revision, adapters: sha256(JSON.stringify(adapters)), mutation: mutation ? sha256(JSON.stringify(mutation)) : 'clean' });
+  return { image, adapter, adapters };
 }

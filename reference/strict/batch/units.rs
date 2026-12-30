@@ -295,7 +295,29 @@ pub fn dispatch(op: &str, args: &str) -> UnitResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve;
     use serde_json::{json, to_value};
+
+    #[test]
+    fn the_wire_preserves_wide_integers_and_whole_floats_in_one_stream() {
+        let input = concat!(
+            r#"{"request_id":"opaque/09","op":"units.convert","args":{"converter":"AreaConverter","from":"m²","to":"m²","value":9007199254740993}}"#,
+            "\n",
+            r#"{"request_id":"opaque/01","op":"units.convert","args":{"converter":"AreaConverter","from":"m²","to":"m²","value":1.0}}"#,
+            "\n",
+        );
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                r#"{"request_id":"opaque/09","result":{"ok":9007199254740993}}"#,
+                "\n",
+                r#"{"request_id":"opaque/01","result":{"ok":1.0}}"#,
+                "\n",
+            )
+        );
+    }
 
     fn dispatch(op: &str, args: &Value) -> UnitResult {
         super::dispatch(op, &args.to_string())

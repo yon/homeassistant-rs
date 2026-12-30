@@ -9,6 +9,31 @@ export const phases = ['setup', 'call', 'teardown'] as const;
 export const operations = ['units.convert', 'units.ratio', 'units.factory', 'units.allow_none'] as const;
 export const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
+const decimal = (value: unknown): value is string =>
+  typeof value === 'string' && /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/u.test(value) && Number.isFinite(Number(value));
+
+function scalingArguments(op: unknown, args: RecordValue) {
+  const count = op === 'scaling.states' || op === 'scaling.int_states';
+  assert(count || op === 'scaling.scale' || op === 'scaling.scale_to_int', 'Unknown operation for scaling batch');
+  shape(args, count ? 'source' : 'source target value', 'scaling arguments');
+  for (const range of count ? [args.source] : [args.source, args.target]) {
+    assert(Array.isArray(range) && range.length === 2 && range.every(decimal), 'Invalid scaling range');
+  }
+  if (!count) assert(decimal(args.value), 'Invalid scaling input number');
+}
+
+function scalingSuccess(value: unknown) {
+  const number = object(value, 'scaling numeric result');
+  shape(number, 'kind value', 'scaling numeric result');
+  const { kind, value: text } = number;
+  if (kind === 'float') assert(decimal(text), 'Invalid scaling numeric result');
+  else {
+    assert(kind === 'int' && typeof text === 'string' && /^(?:0|-?[1-9][0-9]{0,18})$/u.test(text), 'Invalid scaling numeric result');
+    const integer = BigInt(text);
+    assert(integer >= -(1n << 63n) && integer < (1n << 63n), 'Invalid scaling numeric result');
+  }
+}
+
 export function object(value: unknown, label: string): RecordValue {
   assert(value !== null && typeof value === 'object' && !Array.isArray(value), `Invalid ${label}`);
   return value as RecordValue;
@@ -44,6 +69,10 @@ function invocation(value: RecordValue, checkedUnitInput: boolean, suite: Suite)
     templateArguments(args);
     return;
   }
+  if (suite === 'scaling') {
+    scalingArguments(value.op, args);
+    return;
+  }
   assert(operations.some(op => op === value.op), 'Unknown operation for unit batch');
   shape(args, value.op === 'units.ratio' ? 'converter from to' : 'converter from to value', 'arguments');
   assert(text(args.converter), 'Invalid converter');
@@ -72,6 +101,8 @@ export function result(value: unknown, catalog = false, suite: Suite = 'units'):
       }
     } else if (suite === 'template') {
       templateSuccess(parsed.ok);
+    } else if (suite === 'scaling') {
+      scalingSuccess(parsed.ok);
     } else if (parsed.ok !== null && !finiteWireNumber(parsed.ok) && !wireInteger(parsed.ok)) {
       assert(typeof parsed.ok === 'object', 'Invalid numeric result type or unsupported integer result');
       const marker = object(parsed.ok, 'nonfinite marker');
@@ -103,7 +134,7 @@ export function checkUnitMessage(message: unknown, runId: string): Call | Observ
   return checkMessage(message, runId, true);
 }
 
-function parseTemplateJson(source: string): unknown {
+function parseUniqueJson(source: string): unknown {
   const value = parseExactJson(source);
   // Syntax is already checked. In valid JSON, only an object key is followed
   // by a colon. Consume whole strings so punctuation inside them is ignored.
@@ -123,7 +154,7 @@ function parseTemplateJson(source: string): unknown {
 }
 
 export function readBatchMessage(line: string, runId: string, suite: Suite): Call | Observation | Reply {
-  return suite === 'units' ? readUnitMessage(line, runId) : checkMessage(parseTemplateJson(line), runId, false, suite);
+  return suite === 'units' ? readUnitMessage(line, runId) : checkMessage(parseUniqueJson(line), runId, false, suite);
 }
 
 export function checkBatchMessage(message: unknown, runId: string, suite: Suite): Call | Observation | Reply {
@@ -140,7 +171,7 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
       const isTrace = value.kind === 'trace';
       shape(value, `v run_id kind case_id node_id seq phase op args${isTrace ? ' result' : ''}`, 'invocation');
       if (!isTrace && value.op === 'units.catalog') {
-        assert(suite === 'units', 'Unexpected catalog request for template batch');
+        assert(suite === 'units', `Unexpected catalog request for ${suite} batch`);
         assert(value.case_id === null && value.node_id === null && value.seq === 0 && value.phase === 'collection',
           'Invalid catalog request');
         assert.deepEqual(value.args, {}, 'Invalid catalog arguments');
@@ -153,7 +184,7 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
     case 'reply':
       shape(value, 'v run_id kind case_id seq result', 'reply');
       assert(value.case_id === null || text(value.case_id), 'Invalid reply case identity');
-      assert(suite === 'units' || value.case_id !== null, 'Unexpected catalog reply for template batch');
+      assert(suite === 'units' || value.case_id !== null, `Unexpected catalog reply for ${suite} batch`);
       assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq >= 0, 'Invalid reply sequence');
       result(value.result, value.case_id === null, suite);
       break;
@@ -209,7 +240,8 @@ export function bindRustReply(line: string, requestId: string, call: Call): stri
   assert(header && line.endsWith('}'), 'Invalid Rust reply fields');
   assert.equal(header[1], requestId, 'Wrong Rust reply request identity');
   const rawResult = line.slice(header[0].length, -1);
-  if (call.op === 'template.validate') result(parseTemplateJson(rawResult), false, 'template');
+  if (call.op === 'template.validate') result(parseUniqueJson(rawResult), false, 'template');
+  else if (call.op.startsWith('scaling.')) result(parseUniqueJson(rawResult), false, 'scaling');
   else result(parseExactJson(rawResult), call.op === 'units.catalog');
   const { v, run_id, case_id, seq } = call;
   return `${JSON.stringify({ v, run_id, kind: 'reply', case_id, seq }).slice(0, -1)},"result":${rawResult}}`;

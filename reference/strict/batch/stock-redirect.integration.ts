@@ -7,11 +7,12 @@ import { randomUUID } from 'node:crypto';
 import { sha256 } from './evidence';
 import { stockContentSha256 } from './run';
 import { captureStock } from './stock';
-import { type Suite, suiteInfo } from './suites';
+import { selectSuite, type Suite, suiteInfo } from './suites';
+import scalingPlan from './scaling-plan.json';
 import templatePlan from './template-plan.json';
 import unitPlan from './unit-plan.json';
 
-const plans = { units: unitPlan, template: templatePlan };
+const plans = { units: unitPlan, template: templatePlan, scaling: scalingPlan };
 const plainOrjsonLoaded = 'HA_STOCK_PLAIN_ORJSON_EXECUTED';
 
 function checkRedirect(upstream: string, suite: Suite) {
@@ -74,9 +75,9 @@ function checkRedirect(upstream: string, suite: Suite) {
 const upstream = Bun.argv[2];
 assert(upstream && Bun.argv.length === 3, 'Pass a Git checkout containing the pinned upstream commit');
 const failures: unknown[] = [];
-for (const suite of ['units', 'template'] as const) {
+for (const suite of ['units', 'template', 'scaling'] as const) {
   try {
-    checkRedirect(upstream, suite);
+    checkRedirect(upstream, selectSuite(suite));
   } catch (error) {
     failures.push(error);
   }

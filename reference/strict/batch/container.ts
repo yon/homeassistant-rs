@@ -30,15 +30,20 @@ from types import SimpleNamespace
 main = pytest.main
 def attempt(*args, **kwargs):
     driver = kwargs["plugins"][0]
-    validators = sys.modules["homeassistant.components.template.validators"]
-    validate = validators.string(SimpleNamespace(entity_id="test.test"), "state")
+    if driver.node == "tests/util/test_scaling.py":
+        validate = sys.modules["homeassistant.util.percentage"].states_in_range
+        value, expected = (object(), 0), "invalid scaling input number"
+    else:
+        validators = sys.modules["homeassistant.components.template.validators"]
+        validate = validators.string(SimpleNamespace(entity_id="test.test"), "state")
+        value, expected = object(), "unsupported template input: object"
     try:
-        validate(object())
+        validate(value)
     except driver.binding.BindingError as error:
-        if str(error) != "unsupported template input: object":
+        if str(error) != expected:
             raise
         return main(*args, **kwargs)
-    raise AssertionError("Template binding accepted an unsupported value")
+    raise AssertionError("Batch binding accepted an unsupported value")
 pytest.main = attempt
 runpy.run_path("/trusted/plugin.py", run_name="__main__")
 `;
