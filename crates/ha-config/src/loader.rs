@@ -114,7 +114,7 @@ impl YamlLoader {
         let tag = tagged.tag.to_string();
         let value = tagged.value;
 
-        trace!("Processing tag '{}' with value {:?}", tag, value);
+        trace!("Processing tag '{}'", tag);
 
         match tag.as_str() {
             "!include" => self.process_include(value, source_path),
@@ -276,7 +276,7 @@ impl YamlLoader {
             }
             Err(_) => {
                 if let Some(default) = default_value {
-                    debug!("Using default for env var {}: {}", var_name, default);
+                    debug!("Using default for env var {}", var_name);
                     Ok(Value::String(default))
                 } else {
                     Err(ConfigError::EnvVarNotFound {

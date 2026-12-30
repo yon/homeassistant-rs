@@ -167,14 +167,19 @@ impl<'de> Deserialize<'de> for UnitSystemConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
 
+        const EXPECTED: &str =
+            "expected `metric`, `us_customary`, `imperial`, or a custom unit map";
+
         match Value::deserialize(deserializer)? {
-            Value::String(name) => name.parse().map(Self::Named).map_err(D::Error::custom),
+            // The loader may have substituted a secret or environment value.
+            Value::String(name) => name
+                .parse()
+                .map(Self::Named)
+                .map_err(|_| D::Error::custom(EXPECTED)),
             mapping @ Value::Mapping(_) => serde_yaml::from_value(mapping)
                 .map(Self::Custom)
                 .map_err(D::Error::custom),
-            _ => Err(D::Error::custom(
-                "expected a unit system name or a custom unit map",
-            )),
+            _ => Err(D::Error::custom(EXPECTED)),
         }
     }
 }

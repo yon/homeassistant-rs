@@ -7,14 +7,14 @@ mod automation_engine;
 mod light_control;
 mod services;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use ha_api::{
     auth::AuthState, config_flow::ConfigFlowHandler, frontend::FrontendConfig,
     persistent_notification, AppState,
 };
 use ha_automation::AutomationConfig;
 use ha_components::{register_system_log_services, SystemLog};
-use ha_config::CoreConfig;
+use ha_config::{ConfigError, ConfigResult, CoreConfig};
 use ha_config_entries::ConfigEntries;
 use ha_core::{
     Context, EntityId, ServiceCall, SupportsResponse, STATE_OFF, STATE_ON, STATE_UNKNOWN,
@@ -1244,27 +1244,26 @@ fn register_python_entity_services(
     // No-op when Python is not enabled
 }
 
-/// Load CoreConfig from the configuration directory, falling back to defaults.
-fn load_config(config_dir: &Path) -> CoreConfig {
-    if config_dir.join("configuration.yaml").exists() {
-        info!("Loading configuration from {:?}", config_dir);
-        match CoreConfig::load(config_dir) {
-            Ok(cfg) => {
-                info!(
-                    "Configuration loaded: name={}, location=({}, {})",
-                    cfg.name, cfg.latitude, cfg.longitude
-                );
-                cfg
-            }
-            Err(e) => {
-                warn!("Failed to load configuration: {}. Using defaults.", e);
-                CoreConfig::default()
-            }
+/// Load CoreConfig, using defaults only when the configuration file is absent.
+fn load_config(config_dir: &Path) -> ConfigResult<CoreConfig> {
+    let path = config_dir.join("configuration.yaml");
+    // A dangling link is an unreadable configuration, not an absent one.
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            info!("No configuration.yaml found, using defaults");
+            return Ok(CoreConfig::default());
         }
-    } else {
-        info!("No configuration.yaml found, using defaults");
-        CoreConfig::default()
+        Err(source) => return Err(ConfigError::ReadFile { path, source }),
     }
+
+    info!("Loading configuration from {:?}", config_dir);
+    let config = CoreConfig::load(config_dir)?;
+    info!(
+        "Configuration loaded: name={}, location=({}, {})",
+        config.name, config.latitude, config.longitude
+    );
+    Ok(config)
 }
 
 /// Register all domain services (core, automation, script, input helpers).
@@ -1411,12 +1410,17 @@ async fn main() -> Result<()> {
         .finish();
     tracing::subscriber::set_global_default(subscriber)?;
 
-    info!("Starting Home Assistant (Rust)");
-
     let config_dir = std::env::var("HA_CONFIG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/config"));
-    let config = load_config(&config_dir);
+    let config = load_config(&config_dir).with_context(|| {
+        format!(
+            "Cannot start Home Assistant: failed to load configuration in {}",
+            config_dir.display()
+        )
+    })?;
+
+    info!("Starting Home Assistant (Rust)");
 
     // Create registries and HomeAssistant instance
     let registries = Arc::new(Registries::new(&config_dir));
@@ -1489,6 +1493,7 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ha_config::ConfigError;
     use std::collections::HashSet;
     use std::fs;
     use tempfile::TempDir;
@@ -1497,6 +1502,145 @@ mod tests {
     pub(super) fn create_test_hass(temp_dir: &TempDir) -> HomeAssistant {
         let registries = Arc::new(Registries::new(temp_dir.path()));
         HomeAssistant::new(temp_dir.path(), registries)
+    }
+
+    fn write_startup_config(dir: &TempDir, yaml: &str) {
+        fs::write(dir.path().join("configuration.yaml"), yaml).unwrap();
+    }
+
+    #[test]
+    fn startup_without_a_configuration_file_uses_first_run_defaults() {
+        let dir = TempDir::new().unwrap();
+
+        let config = load_config(dir.path()).unwrap();
+        assert_eq!(config.latitude, 0.0);
+        assert_eq!(config.time_zone, "UTC");
+        assert_eq!(config.unit_system().temperature, "°C");
+    }
+
+    #[test]
+    fn startup_keeps_location_and_units_from_valid_yaml() {
+        let dir = TempDir::new().unwrap();
+        for (unit_line, temperature) in [
+            ("", "°C"),
+            ("  unit_system: metric\n", "°C"),
+            ("  unit_system: us_customary\n", "°F"),
+            ("  unit_system: imperial\n", "°F"),
+        ] {
+            // Synthetic location with the same fields as the reported startup case.
+            write_startup_config(
+                &dir,
+                &format!(
+                    "homeassistant:\n  latitude: 35.5\n  time_zone: America/New_York\n{unit_line}"
+                ),
+            );
+
+            let config = load_config(dir.path()).unwrap();
+            assert_eq!(config.latitude, 35.5, "{unit_line}");
+            assert_eq!(config.time_zone, "America/New_York", "{unit_line}");
+            assert_eq!(config.unit_system().temperature, temperature, "{unit_line}");
+        }
+    }
+
+    #[test]
+    fn startup_rejects_wrong_case_unknown_and_null_unit_systems() {
+        let dir = TempDir::new().unwrap();
+        let missed: Vec<_> = ["IMPERIAL", "unlisted_test_unit_system", "null"]
+            .into_iter()
+            .filter(|value| {
+                write_startup_config(
+                    &dir,
+                    &format!(
+                        "homeassistant:\n  latitude: 35.5\n  time_zone: America/New_York\n  unit_system: {value}\n"
+                    ),
+                );
+                !matches!(
+                    load_config(dir.path()),
+                    Err(ConfigError::InvalidValue { key, .. }) if key == "homeassistant.unit_system"
+                )
+            })
+            .collect();
+
+        assert!(missed.is_empty(), "startup failed to reject: {missed:?}");
+    }
+
+    #[test]
+    fn startup_returns_the_parse_error_for_malformed_configuration() {
+        let dir = TempDir::new().unwrap();
+        write_startup_config(&dir, "homeassistant: [\n");
+
+        assert!(matches!(
+            load_config(dir.path()),
+            Err(ConfigError::ParseYaml { path, .. }) if path == dir.path().join("configuration.yaml")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_treats_a_dangling_config_link_as_a_failed_read() {
+        let dir = TempDir::new().unwrap();
+        let config_path = dir.path().join("configuration.yaml");
+        std::os::unix::fs::symlink(dir.path().join("missing.yaml"), &config_path).unwrap();
+
+        assert!(matches!(
+            load_config(dir.path()),
+            Err(ConfigError::ReadFile { path, source })
+                if path == config_path && source.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
+
+    #[test]
+    fn config_error_names_the_unit_field_and_spellings_without_the_secret_value() {
+        const SENTINEL: &str = "SYNTHETIC_PRIVATE_UNIT_SYSTEM";
+        let dir = TempDir::new().unwrap();
+        write_startup_config(&dir, "homeassistant:\n  unit_system: !secret test_system\n");
+        fs::write(
+            dir.path().join("secrets.yaml"),
+            format!("test_system: {SENTINEL}\n"),
+        )
+        .unwrap();
+
+        let error = CoreConfig::load(dir.path()).expect_err("invalid unit system should fail");
+        for rendered in [error.to_string(), format!("{error:?}")] {
+            assert!(
+                !rendered.contains(SENTINEL),
+                "config error exposed the resolved unit system"
+            );
+            assert!(rendered.contains("homeassistant.unit_system"));
+            for spelling in ["metric", "us_customary", "imperial"] {
+                assert!(rendered.contains(spelling), "missing spelling: {spelling}");
+            }
+        }
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn config_loader_does_not_log_a_rejected_environment_default() {
+        const SENTINEL: &str = "SYNTHETIC_PRIVATE_ENV_UNIT_SYSTEM";
+        let dir = TempDir::new().unwrap();
+        let variable = format!("HA_TEST_UNIT_SYSTEM_{}", ulid::Ulid::new());
+        write_startup_config(
+            &dir,
+            &format!("homeassistant:\n  unit_system: !env_var {variable} {SENTINEL}\n"),
+        );
+        let log_path = dir.path().join("config.log");
+        let subscriber = FmtSubscriber::builder()
+            .with_max_level(Level::TRACE)
+            .with_writer(fs::File::create(&log_path).unwrap())
+            .finish();
+
+        let result = tracing::subscriber::with_default(subscriber, || CoreConfig::load(dir.path()));
+
+        assert!(matches!(
+            result,
+            Err(ConfigError::InvalidValue { key, .. }) if key == "homeassistant.unit_system"
+        ));
+        let logs = fs::read_to_string(log_path).unwrap();
+        assert!(!logs.is_empty(), "config loader trace was not captured");
+        assert!(
+            !logs.contains(SENTINEL),
+            "config loader logged the rejected environment default"
+        );
     }
 
     #[test]
