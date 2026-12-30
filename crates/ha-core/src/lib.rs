@@ -7,6 +7,7 @@ mod context;
 pub mod domains;
 mod entity_id;
 mod event;
+pub mod scaling;
 mod service_call;
 mod state;
 pub mod template_validation;
