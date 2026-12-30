@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use ha_config::ConfigApiSurface;
 use tokio::sync::mpsc;
 
 use crate::error::WsResult;
@@ -45,44 +46,12 @@ pub async fn handle_get_config(
     id: u64,
     tx: &mpsc::Sender<OutgoingMessage>,
 ) -> WsResult<()> {
-    let config = &conn.state.config;
-    let unit_system = config.unit_system();
-
-    let config_response = serde_json::json!({
-        "latitude": config.latitude,
-        "longitude": config.longitude,
-        "elevation": config.elevation,
-        "unit_system": {
-            "length": unit_system.length,
-            "accumulated_precipitation": unit_system.accumulated_precipitation,
-            "mass": unit_system.mass,
-            "pressure": unit_system.pressure,
-            "temperature": unit_system.temperature,
-            "volume": unit_system.volume,
-            "wind_speed": unit_system.wind_speed,
-            "area": unit_system.area,
-        },
-        "location_name": config.name,
-        "time_zone": config.time_zone,
-        "components": &*conn.state.components,
-        "config_dir": "/config",
-        "allowlist_external_dirs": config.allowlist_external_dirs,
-        "allowlist_external_urls": config.allowlist_external_urls,
-        "version": env!("CARGO_PKG_VERSION"),
-        "config_source": "yaml",
-        "recovery_mode": false,
-        "safe_mode": false,
-        "state": "RUNNING",
-        "external_url": config.external_url,
-        "internal_url": config.internal_url,
-        "currency": config.currency,
-        "country": config.country,
-        "language": config.language,
-        "radius": config.radius,
-        "debug": false,
-    });
-
-    send_result(id, config_response, tx).await
+    let response = conn.state.config.public_api_response(
+        env!("CARGO_PKG_VERSION"),
+        &conn.state.components,
+        ConfigApiSurface::WebSocket,
+    );
+    send_result(id, serde_json::to_value(response)?, tx).await
 }
 
 /// Handle get_services command

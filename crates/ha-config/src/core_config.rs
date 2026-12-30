@@ -432,44 +432,6 @@ impl CoreConfig {
     pub fn unit_system(&self) -> UnitSystem {
         self.unit_system.to_unit_system()
     }
-
-    /// Convert to the API response format for /api/config
-    pub fn to_api_response(&self, version: &str, components: &[String]) -> serde_json::Value {
-        let unit_system = self.unit_system();
-
-        serde_json::json!({
-            "latitude": self.latitude,
-            "longitude": self.longitude,
-            "elevation": self.elevation,
-            "unit_system": {
-                "length": unit_system.length,
-                "accumulated_precipitation": unit_system.accumulated_precipitation,
-                "mass": unit_system.mass,
-                "pressure": unit_system.pressure,
-                "temperature": unit_system.temperature,
-                "volume": unit_system.volume,
-                "wind_speed": unit_system.wind_speed,
-                "area": unit_system.area,
-            },
-            "location_name": self.name,
-            "time_zone": self.time_zone,
-            "components": components,
-            "config_dir": "/config",
-            "allowlist_external_dirs": self.allowlist_external_dirs,
-            "allowlist_external_urls": self.allowlist_external_urls,
-            "version": version,
-            "config_source": "yaml",
-            "recovery_mode": false,
-            "safe_mode": false,
-            "state": "RUNNING",
-            "external_url": self.external_url,
-            "internal_url": self.internal_url,
-            "currency": self.currency,
-            "country": self.country,
-            "language": self.language,
-            "radius": self.radius,
-        })
-    }
 }
 
 #[cfg(test)]

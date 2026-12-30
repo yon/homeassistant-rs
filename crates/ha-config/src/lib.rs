@@ -24,11 +24,13 @@
 //! let config = loader.load_file("configuration.yaml")?;
 //! ```
 
+mod config_response;
 mod core_config;
 mod error;
 mod loader;
 mod secrets;
 
+pub use config_response::{ConfigApiResponse, ConfigApiSurface};
 pub use core_config::{CoreConfig, UnitSystem, UnitSystemConfig};
 pub use error::{ConfigError, ConfigResult};
 pub use loader::{load_yaml, load_yaml_string, YamlLoader};
