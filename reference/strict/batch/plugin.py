@@ -20,9 +20,14 @@ UNITS = "tests/util/test_unit_conversion.py"
 TEMPLATE = "tests/components/template/test_validators.py"
 TEMPLATE_LOGGER = "homeassistant.components.template"
 STOCK_TEMPLATE_LOGGER = f"{TEMPLATE_LOGGER}.validators"
+SCALING = "tests/util/test_scaling.py"
 APPROVED_SOURCES = MappingProxyType({
     UNITS: "0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d",
     TEMPLATE: "c67a1050b00b6091ea19e5732d32c8ab1d80b7dc01a22c9b14ab4d8a89eebaf8",
+    SCALING: "9dcce215b15992bd8db450112d0f02413eeb092d30d520b4e70c2f55f881f742",
+})
+BINDINGS = MappingProxyType({
+    UNITS: "unit_conversion", TEMPLATE: "template_binding", SCALING: "scaling_binding",
 })
 TEMPLATE_MODULES = frozenset({
     "homeassistant", "homeassistant.components", TEMPLATE_LOGGER,
@@ -31,6 +36,7 @@ TEMPLATE_MODULES = frozenset({
     "homeassistant.core", "homeassistant.helpers", "homeassistant.helpers.template",
     "tests.components.template.conftest",
 })
+SCALING_MODULES = frozenset({"homeassistant", "homeassistant.util", "homeassistant.util.percentage"})
 MAX_REPLY_BYTES = 1024 * 1024
 
 
@@ -89,6 +95,7 @@ class Batch:
         self.active = None
         self.seq = 0
         self.template_diagnostics = None
+        self.scaling_pending = None
         self.imports = []
         self.errors = []
 
@@ -97,14 +104,14 @@ class Batch:
             strict = self.binding.build_strict_binding(
                 self.strict_template_call, invalidate=self.invalidate
             )
-            for name, module in strict.modules.items():
-                if (name not in TEMPLATE_MODULES or name in sys.modules
-                        or not isinstance(module, ModuleType) or module.__name__ != name
-                        or module.__spec__ is not None or module.__loader__ is not None
-                        or hasattr(module, "__file__")):
-                    raise BoundaryError(f"unapproved template fixture module: {name}")
-            sys.modules.update(strict.modules)
+            self.install_shells(strict.modules, TEMPLATE_MODULES, "template")
             return [strict.fixtures]
+        if self.node == SCALING:
+            strict = self.binding.build_strict_binding(
+                self.strict_scaling_call, invalidate=self.invalidate, present=self.present_scaling
+            )
+            self.install_shells(strict.modules, SCALING_MODULES, "scaling")
+            return []
         reply = self.exchange({"case_id": None, "node_id": None, "seq": 0,
                                "phase": "collection", "op": "units.catalog", "args": {}})
         if set(reply) != {"ok"}:
@@ -158,7 +165,18 @@ class Batch:
             raise ModuleNotFoundError("Python Core is unavailable", name=fullname)
         return None
 
+    @staticmethod
+    def install_shells(modules, allowed, label):
+        for name, module in modules.items():
+            if (name not in allowed or name in sys.modules
+                    or not isinstance(module, ModuleType) or module.__name__ != name
+                    or module.__spec__ is not None or module.__loader__ is not None
+                    or hasattr(module, "__file__")):
+                raise BoundaryError(f"unapproved {label} fixture module: {name}")
+        sys.modules.update(modules)
+
     def invalidate(self, error):
+        self.scaling_pending = None
         self.errors.append(str(error))
 
     def observe(self, op, args, perform=None):
@@ -183,6 +201,16 @@ class Batch:
             raise
         self.emit("trace", **call, result=encoded)
         return result
+
+    def observe_stock_scaling(self, op, args, perform):
+        try:
+            call = self.start_call(op, args)
+            value = perform()
+            self.emit("trace", **call, result=self.binding.encode_result(value))
+            return value
+        except Exception as error:
+            self.invalidate(error)
+            raise
 
     def observe_template(self, op, args, *, present=None, perform=None):
         try:
@@ -227,6 +255,15 @@ class Batch:
             yield
         finally:
             self.active = None
+
+    def present_scaling(self, value):
+        call = self.scaling_pending
+        self.scaling_pending = None
+        if call is None:
+            error = BoundaryError("scaling result without a request")
+            self.invalidate(error)
+            raise error
+        self.emit("trace", **call, result=self.binding.encode_result(value))
 
     def pytest_collection_finish(self, session):
         nodes = [item.nodeid for item in session.items]
@@ -289,6 +326,8 @@ class Batch:
         if self.lane == "stock":
             if self.node == TEMPLATE:
                 self.scope.enter_context(self.binding.instrument_stock(self.stock_template_call))
+            elif self.node == SCALING:
+                self.scope.enter_context(self.binding.instrument_stock(self.observe_stock_scaling))
             else:
                 self.binding.instrument_stock(self.observe)
 
@@ -305,6 +344,18 @@ class Batch:
 
     def strict_call(self, op, args):
         return self.observe(op, args)
+
+    def strict_scaling_call(self, op, args):
+        try:
+            if self.scaling_pending is not None:
+                raise BoundaryError("scaling call has not been presented")
+            call = self.start_call(op, args)
+            reply = self.exchange(call)
+            self.scaling_pending = call
+            return reply
+        except BoundaryError as error:
+            self.invalidate(error)
+            raise
 
     def strict_template_call(self, op, args, present):
         return self.observe_template(op, args, present=present)
@@ -344,15 +395,14 @@ def main() -> int:
                 if (spec is None or spec.origin != str(redirect)
                         or import_module("orjson") is not import_module("meteorjson")):
                     raise BoundaryError("Upstream JSON redirect is not active")
-            batch.binding = load_binding("template_binding" if options.target == TEMPLATE
-                                         else "unit_conversion")
+            batch.binding = load_binding(BINDINGS[options.target])
             args = ["-s", "-p", "no:cacheprovider", "--rootdir", str(root)]
             plugins = [batch]
             if options.lane == "strict":
                 os.environ["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
                 args.extend(["-p", "no:terminal", "--noconftest", "--confcutdir", str(root),
                              "--import-mode=importlib", "-c", os.devnull])
-                if options.target == TEMPLATE:
+                if options.target != UNITS:
                     args.extend(["-p", "pytest_asyncio.plugin", "--asyncio-mode=auto",
                                  "-o", "asyncio_default_fixture_loop_scope=function"])
                 plugins.extend(batch.bootstrap())

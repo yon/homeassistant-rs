@@ -45,7 +45,19 @@ export type StrictRun = {
   exchanges: readonly Exchange[];
 };
 export type FaultTarget = { nodeId: string; seq: number; failure: Failure; changed: Result };
-export type FaultExpectation = FaultTarget & { sharedDirect?: FaultTarget };
+export type FaultExpectation = FaultTarget & { sharedDirect?: FaultTarget; omittedAfterAssertion?: readonly number[] };
+
+export function faultCallInventory(traces: readonly Trace[], fault: FaultExpectation): readonly Trace[] {
+  const omitted = new Set<Trace>();
+  for (const target of faultTargets(fault)) {
+    const later = traces.filter(trace => trace.node_id === target.nodeId && trace.seq > target.seq);
+    const approved = target === fault ? fault.omittedAfterAssertion ?? [] : [];
+    assert(later.every(trace => trace.phase === 'call'), 'Fault cannot omit a setup or teardown call');
+    assert.deepEqual(later.map(trace => trace.seq), approved, 'Wrong later calls after the designated assertion');
+    for (const trace of later) omitted.add(trace);
+  }
+  return traces.filter(trace => !omitted.has(trace));
+}
 export type BatchEvidence = {
   approved: {
     suite?: Suite;
@@ -152,7 +164,9 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
   assert.equal(end.run_id, runId, 'Foreign end record');
   assert.deepEqual(end.imports, [], 'Unexpected Python Core import');
   assert.deepEqual(end.errors, [], 'Batch reported binding errors');
-  if (approved.suite === 'template') assert(calls.every(trace => 'ok' in trace.result), 'Template evidence contains a binding error');
+  if (approved.suite === 'template' || approved.suite === 'scaling') {
+    assert(calls.every(trace => 'ok' in trace.result), 'Batch evidence contains a binding error');
+  }
   assert.equal(faultCases, targets.length, 'Missing designated fault case');
   assert.equal(end.status, mutant ? 1 : 0, 'Wrong pytest status');
   assert.equal(exitCode, end.status, 'Wrong process exit status');
@@ -210,7 +224,7 @@ function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace
     assert.deepEqual(callFields(actual), callFields(expected), `Stock case, phase, order or input mismatch: ${id}`);
     const left = expected.result;
     const right = actual.result;
-    if (approved.suite === 'template') {
+    if (approved.suite === 'template' || approved.suite === 'scaling') {
       assert.deepEqual(right, left, `Wrong exact stock result: ${id}`);
       continue;
     }
@@ -263,11 +277,12 @@ export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvid
   compareStock(approved, baseline, good.traces);
   const broken = strictCalls(approved, fault, true);
   assert.deepEqual(broken.catalog, good.catalog, 'Unexpected change to the peer catalog');
-  assert.equal(broken.traces.length, good.traces.length, 'Missing or extra fault calls');
+  const expectedFaultCalls = faultCallInventory(good.traces, approved.fault);
+  assert.equal(broken.traces.length, expectedFaultCalls.length, 'Missing or extra fault calls');
   const targets = faultTargets(approved.fault);
   const targetByCall = new Map(targets.map(target => [key(target.nodeId, target.seq), target]));
   let changed = 0;
-  for (const [index, original] of good.traces.entries()) {
+  for (const [index, original] of expectedFaultCalls.entries()) {
     const mutant = broken.traces[index];
     const id = key(original.node_id, original.seq);
     assert.deepEqual(callFields(mutant), callFields(original), `Fault changed case, phase, order or inputs: ${id}`);

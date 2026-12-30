@@ -4,8 +4,10 @@ use std::error::Error;
 use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::{value::RawValue, Value};
 
+#[path = "unit_batch/scaling.rs"]
+mod scaling;
 #[path = "unit_batch/template.rs"]
 mod template;
 #[path = "unit_batch/units.rs"]
@@ -24,6 +26,7 @@ struct WireCall {
 enum OperationResult {
     Unit(units::UnitResult),
     Template(template::TemplateResult),
+    Scaling(Value),
 }
 
 #[derive(Serialize)]
@@ -38,6 +41,9 @@ fn serve(input: impl BufRead, mut output: impl Write) -> Result<(), Box<dyn Erro
         let call: WireCall = serde_json::from_str(&line?)?;
         let result = match call.op.as_str() {
             "template.validate" => OperationResult::Template(template::dispatch(call.args.get())),
+            op if op.starts_with("scaling.") => {
+                OperationResult::Scaling(scaling::dispatch(op, call.args.get()))
+            }
             op => OperationResult::Unit(units::dispatch(op, call.args.get())),
         };
         let reply = WireReply {
@@ -57,7 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     #[test]
     fn one_stream_routes_conversion_and_template_without_narrowing_numbers() {
@@ -98,6 +104,42 @@ mod tests {
             .unwrap()
             .contains("duplicate field"));
         assert!(reply["result"].get("ok").is_none());
+    }
+
+    #[test]
+    fn scaling_preserves_the_opaque_id_and_rejects_ambiguous_or_invalid_ranges() {
+        let input = concat!(
+            r#"{"request_id":"opaque/05","op":"scaling.states","args":{"source":["1","10"]}}"#,
+            "\n",
+            r#"{"request_id":"opaque/06","op":"scaling.states","args":{"source":["1","4"],"source":["1","10"]}}"#,
+            "\n",
+            r#"{"request_id":"opaque/07","op":"scaling.scale","args":{"source":["1","0"],"target":["1","100"],"value":"2"}}"#,
+            "\n",
+        );
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        let rows: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows[0],
+            json!({"request_id":"opaque/05","result":{"ok":{"kind":"int","value":"10"}}})
+        );
+        for (row, (id, detail)) in rows[1..]
+            .iter()
+            .zip([("opaque/06", "duplicate field"), ("opaque/07", "zero")])
+        {
+            assert_eq!(row["request_id"], id);
+            assert_eq!(row["result"]["error"]["code"], "BindingError");
+            assert!(row["result"]["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains(detail));
+            assert!(row["result"].get("ok").is_none());
+        }
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]

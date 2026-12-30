@@ -76,7 +76,7 @@ async function drive(plan: RelayPlan, pytest: Lane, rust: Lane, record: (exchang
       await pytest.write(replyLine);
     } else {
       if (message.kind === 'inventory') {
-        assert((suite === 'template' || bootstrapped) && !inventoried && message.cases.length > 0, 'Unexpected or empty pytest inventory');
+        assert((suite !== 'units' || bootstrapped) && !inventoried && message.cases.length > 0, 'Unexpected or empty pytest inventory');
         inventoried = true;
       } else if (message.kind === 'end') {
         assert(inventoried, 'Pytest ended before completing setup and inventory');

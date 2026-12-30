@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import pin from '../../manifest.json';
 import { type Control, launchContainers } from './container';
-import { type BatchEvidence, type Trace, checkSharedFault, checkStock, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
+import { type BatchEvidence, type Trace, checkSharedFault, checkStock, faultCallInventory, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
 import { finiteFloat, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
 import { type Mutation, buildPytest, buildRust, committedHead, committedTree } from './images';
 import { checkUnitMessage, finite, object, readBatchMessage, result, uuid } from './protocol';
@@ -16,6 +16,7 @@ import { type Suite, selectSuite, suiteInfo } from './suites';
 const requiredFaults = {
   units: ['arithmetic-factory', 'ratio', 'allow_none', 'type-error', 'invalid-label'],
   template: ['enum', 'identifier'],
+  scaling: ['states', 'int_states', 'scale', 'scale_to_int'],
 } as const;
 type Kind = typeof requiredFaults[Suite][number];
 type Fault = BatchEvidence['approved']['fault'] & { kind: Kind; mutation: Mutation };
@@ -44,6 +45,11 @@ function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly 
     assert(!changes.has(change), 'Reused mutant source change');
     changes.add(change);
     assert.equal(Boolean(fault.sharedDirect), fault.kind === 'arithmetic-factory', 'Only the shared arithmetic and factory fault has two targets');
+    if (fault.omittedAfterAssertion !== undefined) {
+      assert(suite === 'scaling' && fault.kind === 'scale' && fault.seq === 1, 'Unexpected fault call omission');
+      assert.deepEqual(fault.omittedAfterAssertion, [2], 'Wrong call omitted after the first scaling assertion');
+    }
+    faultCallInventory(stock, fault);
     checkSharedFault(fault, stock);
     for (const targetCall of faultTargets(fault)) {
       const id = JSON.stringify([targetCall.nodeId, targetCall.seq]);
@@ -52,8 +58,6 @@ function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly 
       assert(targetCall.failure?.path === target && finite(targetCall.failure.line) && Number.isSafeInteger(targetCall.failure.line) &&
         targetCall.failure.line > 0 && typeof targetCall.failure.type === 'string' && targetCall.failure.type.length > 0, 'Missing upstream mutant failure location');
       result(targetCall.changed, false, suite);
-      assert(!stock.some(trace => trace.node_id === targetCall.nodeId && trace.seq > targetCall.seq),
-        'Mutant must target the last call so an expected assertion cannot omit later observations');
     }
     const trace = stock.find(item => item.node_id === fault.nodeId && item.seq === fault.seq);
     assert(trace?.phase === 'call', 'Mutant target must be an observed stock call');
@@ -80,6 +84,13 @@ function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly 
         assert.equal(trace.op, 'units.convert', 'Wrong operation for conversion error mutant');
         assert('error' in trace.result, 'Mutant must target a stock conversion error');
         assert.equal(trace.result.error.code, fault.kind === 'type-error' ? 'TypeError' : 'HomeAssistantError', 'Wrong stock error for mutant target');
+        break;
+      case 'states':
+      case 'int_states':
+      case 'scale':
+      case 'scale_to_int':
+        assert.equal(trace.op, `scaling.${fault.kind}`, 'Wrong operation for scaling fault');
+        assert('ok' in trace.result, 'Mutant must target a successful scaling operation');
         break;
     }
   }
@@ -124,10 +135,11 @@ export async function publishBatch(output: string, verify: () => Promise<unknown
 async function run({ candidate, stockTrace, upstream, suite }: { candidate: string; stockTrace?: string; upstream?: string; suite: Suite }) {
   const info = suiteInfo(suite);
   const { target, testDigest } = info;
-  const manifestBytes = readFileSync(join(import.meta.dir, suite === 'units' ? 'unit-plan.json' : 'template-plan.json'));
+  const planFile = { units: 'unit-plan.json', template: 'template-plan.json', scaling: 'scaling-plan.json' }[suite];
+  const manifestBytes = readFileSync(join(import.meta.dir, planFile));
   const manifest = object(parseExactJson(manifestBytes.toString()), 'reviewed manifest') as unknown as Manifest;
   assert(Array.isArray(manifest.tolerance) && Array.isArray(manifest.faults), 'Incomplete reviewed batch manifest');
-  assert(suite === 'units' || manifest.tolerance.length === 0, 'Template results require exact comparison');
+  assert(suite === 'units' || manifest.tolerance.length === 0, 'Only units may have approved result tolerances');
   const revision = committedHead(candidate);
   const scratch = mkdtempSync(join(tmpdir(), 'ha-strict-batch-'));
   try {
@@ -172,11 +184,12 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
     assert.deepEqual(controlEnd.imports, [info.coreProbe], 'Did not observe the caught Core import');
     assert.equal(caughtCore.exchanges.length, clean.exchanges.length, 'Caught import prevented running the full batch');
     assert.throws(() => verifyCleanBatch({ ...approved, errorDetails }, stock, caughtCore), /Unexpected Python Core import/);
-    const caughtBinding = suite === 'template' ? await attempt(cleanImage.image, 'caught-binding') : undefined;
+    const caughtBinding = suite !== 'units' ? await attempt(cleanImage.image, 'caught-binding') : undefined;
     if (caughtBinding) {
       const end = caughtBinding.observations.at(-1);
       assert(end?.kind === 'end' && end.status !== 0, 'Caught binding error did not invalidate pytest');
-      assert.deepEqual(end.errors, ['unsupported template input: object'], 'Did not observe the caught binding error');
+      assert.deepEqual(end.errors, [suite === 'scaling' ? 'invalid scaling input number' : 'unsupported template input: object'],
+        'Did not observe the caught binding error');
       assert.equal(caughtBinding.exchanges.length, clean.exchanges.length, 'Caught binding error prevented running the full batch');
       assert.throws(() => verifyCleanBatch(approved, stock, caughtBinding), /binding error/i);
     }
