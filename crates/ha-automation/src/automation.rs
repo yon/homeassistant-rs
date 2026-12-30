@@ -238,11 +238,7 @@ impl AutomationManager {
     pub fn load(&self, configs: Vec<AutomationConfig>) -> AutomationResult<()> {
         for config in configs {
             let automation = Automation::from_config(config);
-            info!(
-                "Loaded automation: {} ({})",
-                automation.display_name(),
-                automation.id
-            );
+            info!(automation_id = %automation.id, "Loaded automation");
             self.automations.insert(automation.id.clone(), automation);
         }
         Ok(())

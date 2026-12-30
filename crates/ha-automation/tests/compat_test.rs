@@ -4,6 +4,7 @@
 //! (vendor/ha-core/tests/helpers/test_condition.py, test_trigger.py)
 //! to verify our Rust types correctly parse HA-format configurations.
 
+use ha_automation::condition::NumericStateBounds;
 use ha_automation::{AutomationConfig, Condition, Trigger};
 use serde_json::json;
 
@@ -126,8 +127,7 @@ fn test_ha_compat_numeric_state_condition() {
 
     let condition: Condition = serde_json::from_value(config).unwrap();
     if let Condition::NumericState(n) = condition {
-        assert!(n.above.is_some());
-        assert!(n.below.is_some());
+        assert!(matches!(n.bounds, NumericStateBounds::Between { .. }));
     } else {
         panic!("Expected NumericState condition");
     }
@@ -159,7 +159,7 @@ fn test_ha_compat_time_condition() {
 
     let condition: Condition = serde_json::from_value(config).unwrap();
     if let Condition::Time(t) = condition {
-        assert_eq!(t.weekday.len(), 5);
+        assert_eq!(t.weekday.as_ref().map(Vec::len), Some(5));
     } else {
         panic!("Expected Time condition");
     }

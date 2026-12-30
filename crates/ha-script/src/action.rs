@@ -29,6 +29,19 @@ where
     }
 }
 
+// Script bodies accept an explicit list, one action or null (an empty body).
+fn script_list<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use serde_json::Value;
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items,
+        item => vec![item],
+    })
+}
+
 /// Target specification for service calls
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Target {
@@ -139,6 +152,7 @@ pub struct ServiceAction {
     pub alias: Option<String>,
 
     /// Service to call (e.g., "light.turn_on")
+    #[serde(alias = "action", alias = "service_template")]
     pub service: String,
 
     /// Target entities/devices/areas
@@ -338,10 +352,18 @@ pub enum ChooseConditions {
 impl<'de> Deserialize<'de> for ChooseConditions {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let input = serde_json::Value::deserialize(deserializer)?;
-        let conditions = deserialize_conditions(&input).map_err(serde::de::Error::custom)?;
+        Self::try_from(&input).map_err(serde::de::Error::custom)
+    }
+}
+
+impl TryFrom<&serde_json::Value> for ChooseConditions {
+    type Error = String;
+
+    fn try_from(input: &serde_json::Value) -> Result<Self, Self::Error> {
+        let conditions = deserialize_conditions(input).map_err(|error| error.to_string())?;
         // Keep scalar templates on the existing branch truth evaluation path.
         Ok(match input {
-            serde_json::Value::String(source) => Self::Template(source),
+            serde_json::Value::String(source) => Self::Template(source.clone()),
             _ => Self::List(conditions),
         })
     }
@@ -406,23 +428,27 @@ pub enum RepeatConfig {
     /// Count-based repeat
     Count {
         count: RepeatCount,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
     /// For-each repeat
     ForEach {
         for_each: serde_json::Value,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
     /// While repeat
     While {
         #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
         r#while: Vec<Condition>,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
     /// Until repeat
     Until {
         #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
         until: Vec<Condition>,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
 }
@@ -443,6 +469,7 @@ pub struct SequenceAction {
     pub alias: Option<String>,
 
     /// Actions to execute
+    #[serde(deserialize_with = "script_list")]
     pub sequence: Vec<serde_json::Value>,
 
     /// Whether enabled
@@ -458,6 +485,7 @@ pub struct ParallelAction {
     pub alias: Option<String>,
 
     /// Actions to execute in parallel
+    #[serde(deserialize_with = "script_list")]
     pub parallel: Vec<serde_json::Value>,
 
     /// Whether enabled

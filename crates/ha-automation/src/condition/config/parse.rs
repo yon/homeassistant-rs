@@ -1,10 +1,13 @@
 use super::model::{
-    entity_spec, Bounds, Checked, CheckedNumericState, CheckedState, Enabled, Kind, Logic,
-    MatchMode, Options, StateTiming, Threshold,
+    entity_spec, Checked, CheckedNumericState, CheckedState, Enabled, Kind, Logic, MatchMode,
+    Options, StateTiming,
 };
 use super::period;
 use super::{ConfigError, Issue, IssueCode, PathPart};
-use crate::condition::{Condition, DeviceCondition, StateCondition, TimeCondition, TimeSpec};
+use crate::condition::{
+    deserialize_weekdays, Condition, DeviceCondition, FiniteThreshold, NumericStateBounds,
+    NumericStateThreshold, StateCondition, TimeCondition, TimeSpec,
+};
 use crate::trigger::StateMatch;
 use chrono::NaiveTime;
 use ha_core::EntityId;
@@ -341,10 +344,11 @@ impl Parser {
             map.get(name)
                 .and_then(|value| self.time_bound(value, &key(path, name)))
         });
-        let weekday = map
-            .get("weekday")
-            .and_then(|value| self.legacy_field(value.clone(), &key(path, "weekday")))
-            .unwrap_or_default();
+        let weekday = map.get("weekday").and_then(|value| {
+            deserialize_weekdays(value)
+                .map_err(|error| self.issue(&key(path, "weekday"), error.to_string(), None))
+                .ok()
+        });
         TimeCondition {
             after,
             before,
@@ -437,20 +441,14 @@ impl Parser {
                 .and_then(|input| self.threshold(input, &key(path, name)))
         };
         let (above, below) = (threshold("above"), threshold("below"));
-        let bounds = match (above, below) {
-            (Some(above), Some(below)) => Bounds::Between { above, below },
-            (Some(above), None) => Bounds::Above(above),
-            (None, Some(below)) => Bounds::Below(below),
-            (None, None) => {
+        let bounds = match NumericStateBounds::from_fields(above, below) {
+            Ok(bounds) => bounds,
+            Err(message) => {
                 if self.errors.len() == checkpoint
                     && !map.contains_key("above")
                     && !map.contains_key("below")
                 {
-                    self.issue(
-                        path,
-                        "at least one of ['below', 'above'] is required",
-                        Some(IssueCode::Required),
-                    );
+                    self.issue(path, message, Some(IssueCode::Required));
                 }
                 return None;
             }
@@ -465,7 +463,7 @@ impl Parser {
         })
     }
 
-    fn threshold(&mut self, value: &Value, path: &[PathPart]) -> Option<Threshold> {
+    fn threshold(&mut self, value: &Value, path: &[PathPart]) -> Option<NumericStateThreshold> {
         const DOMAINS: [&str; 4] = ["input_number", "number", "sensor", "zone"];
         let number = match value {
             Value::String(text) => float_text(text),
@@ -473,8 +471,8 @@ impl Parser {
             _ => value.as_f64(),
         };
         if let Some(number) = number {
-            if number.is_finite() {
-                return Some(Threshold::Float(number));
+            if let Ok(number) = FiniteThreshold::try_from(number) {
+                return Some(NumericStateThreshold::Literal(number));
             }
             self.unsupported(path, "nonfinite numeric state threshold");
             return None;
@@ -484,18 +482,19 @@ impl Parser {
             .and_then(|text| text.trim().to_lowercase().parse::<EntityId>().ok())
             .filter(|id| DOMAINS.contains(&id.domain()))
         {
-            return Some(Threshold::Reference(id));
+            return Some(NumericStateThreshold::Entity(id));
         }
         self.issue(path, "expected float", Some(IssueCode::Coerce));
         None
     }
 
     fn state(&mut self, map: &Map<String, Value>, path: &[PathPart]) -> Option<CheckedState> {
-        let mut fields = vec![CONDITION, "entity_id", "state", "match", "attribute", "for"];
-        if self.execution {
-            fields.push("match_regex");
-        }
-        self.extras(map, &fields, path, true);
+        self.extras(
+            map,
+            &[CONDITION, "entity_id", "state", "match", "attribute", "for"],
+            path,
+            true,
+        );
         if map.contains_key("for") && map.contains_key("attribute") {
             self.issue(path, "Cannot use 'for' with an attribute", None);
             return None;
@@ -534,15 +533,6 @@ impl Parser {
                 return None;
             }
         };
-        let explicit_regex = map.contains_key("match_regex");
-        let match_regex = match map.get("match_regex") {
-            Some(Value::Bool(value)) => *value,
-            None => false,
-            _ => {
-                self.issue(&key(path, "match_regex"), "expected boolean", None);
-                return None;
-            }
-        };
         let (ids, unresolved_registry_ids) = ids?;
         let state = state?;
         let timing = match map.get("for") {
@@ -578,12 +568,11 @@ impl Parser {
                 state,
                 attribute,
                 r#for: None,
-                match_regex,
+                match_regex: false,
             },
             mode,
             timing,
             unresolved_registry_ids,
-            explicit_regex,
         })
     }
 

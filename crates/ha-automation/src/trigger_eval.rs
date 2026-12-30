@@ -137,12 +137,7 @@ impl TriggerEvaluator {
             return Ok(None);
         }
 
-        debug!(
-            entity_id = %entity_id_str,
-            from = ?trigger.from,
-            to = ?trigger.to,
-            "Evaluating state trigger"
-        );
+        debug!("Evaluating state trigger");
 
         // Get old and new values
         let (old_value, new_value) = if let Some(attr) = &trigger.attribute {
@@ -164,8 +159,6 @@ impl TriggerEvaluator {
             let new_val = state_data.new_state.as_ref().map(|s| s.state.clone());
             (old_val, new_val)
         };
-
-        trace!(?old_value, ?new_value, "State values");
 
         // Check not_from filter
         if let Some(old) = &old_value {
@@ -253,10 +246,7 @@ impl TriggerEvaluator {
             return Ok(None);
         }
 
-        debug!(
-            event_type = %trigger.event_type,
-            "Evaluating event trigger"
-        );
+        debug!("Evaluating event trigger");
 
         // Check event data if specified
         if let Some(expected_data) = &trigger.event_data {
@@ -314,12 +304,7 @@ impl TriggerEvaluator {
             return Ok(None);
         }
 
-        debug!(
-            entity_id = %entity_id_str,
-            above = ?trigger.above,
-            below = ?trigger.below,
-            "Evaluating numeric state trigger"
-        );
+        debug!("Evaluating numeric state trigger");
 
         // Get old and new values
         let get_numeric_value = |state: &Option<State>| -> Option<f64> {
@@ -334,8 +319,6 @@ impl TriggerEvaluator {
 
         let old_value = get_numeric_value(&state_data.old_state);
         let new_value = get_numeric_value(&state_data.new_state);
-
-        trace!(?old_value, ?new_value, "Numeric values");
 
         let Some(new_val) = new_value else {
             trace!("New value is not numeric");
@@ -505,7 +488,7 @@ impl TriggerEvaluator {
             data = data.with_id(id);
         }
 
-        debug!(zone = zone_name, event = ?trigger.event, "Zone trigger matched");
+        debug!("Zone trigger matched");
         Ok(Some(data))
     }
 
@@ -543,7 +526,7 @@ impl TriggerEvaluator {
             data = data.with_id(id);
         }
 
-        debug!(template = %trigger.value_template, "Template trigger matched");
+        debug!("Template trigger matched");
         Ok(Some(data))
     }
 

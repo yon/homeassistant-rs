@@ -125,7 +125,7 @@ impl EventBus {
     /// Synchronous callbacks fire first, inline on the calling thread.
     /// The event is then wrapped in Arc for broadcast channel delivery.
     pub fn fire(&self, event: Event<serde_json::Value>) {
-        debug!(event_type = %event.event_type, "Firing event");
+        debug!("Firing event");
 
         // Fire synchronous callbacks for this event type
         if let Some(listeners) = self.sync_listeners.get(&event.event_type) {

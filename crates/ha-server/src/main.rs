@@ -733,6 +733,25 @@ fn load_events_cache(config_dir: &std::path::Path) -> Option<Arc<serde_json::Val
     None
 }
 
+/// Classify failures from the shared YAML loader without exposing its input.
+fn config_load_category(error: &ha_config::ConfigError) -> &'static str {
+    use ha_config::ConfigError;
+
+    match error {
+        ConfigError::CircularInclude { .. } => "circular include",
+        ConfigError::DirectoryNotFound { .. } => "missing include directory",
+        ConfigError::EnvVarNotFound { .. } => "missing environment variable",
+        ConfigError::IncludeNotFound { .. } => "missing include file",
+        ConfigError::InvalidIncludePath { .. } => "invalid include path",
+        ConfigError::InvalidValue { .. } => "invalid configuration value",
+        ConfigError::ParseYaml { .. } => "invalid YAML",
+        ConfigError::ReadFile { .. } => "cannot read a configuration file",
+        ConfigError::SecretNotFound { .. } => "missing secret",
+        ConfigError::SecretsFileNotFound { .. } => "missing secrets file",
+        ConfigError::ValidationFailed { .. } => "configuration validation failed",
+    }
+}
+
 /// Load automations from configuration.yaml
 fn load_automations(config_dir: &Path) -> Vec<AutomationConfig> {
     let config_file = config_dir.join("configuration.yaml");
@@ -745,9 +764,10 @@ fn load_automations(config_dir: &Path) -> Vec<AutomationConfig> {
     // Load the full YAML with includes resolved
     let yaml = match ha_config::load_yaml(config_dir, "configuration.yaml") {
         Ok(yaml) => yaml,
-        Err(_) => {
+        Err(error) => {
             warn!(
-                "Failed to load configuration.yaml; check YAML syntax, includes and substitutions"
+                error = config_load_category(&error),
+                "Failed to load configuration.yaml for automations"
             );
             return Vec::new();
         }
@@ -824,8 +844,11 @@ fn load_input_helpers(config_dir: &Path, states: &StateStore) {
     // Load the full YAML with includes resolved
     let yaml = match ha_config::load_yaml(config_dir, "configuration.yaml") {
         Ok(yaml) => yaml,
-        Err(e) => {
-            warn!("Failed to load configuration.yaml for input helpers: {}", e);
+        Err(error) => {
+            warn!(
+                error = config_load_category(&error),
+                "Failed to load configuration.yaml for input helpers"
+            );
             return;
         }
     };
@@ -1277,8 +1300,11 @@ fn load_config(config_dir: &Path) -> CoreConfig {
                 );
                 cfg
             }
-            Err(e) => {
-                warn!("Failed to load configuration: {}. Using defaults.", e);
+            Err(error) => {
+                warn!(
+                    error = config_load_category(&error),
+                    "Failed to load configuration. Using defaults."
+                );
                 CoreConfig::default()
             }
         }
@@ -1303,7 +1329,7 @@ async fn load_and_start_automations(hass: &HomeAssistant, config_dir: &Path) {
     let automation_configs = load_automations(config_dir);
     if !automation_configs.is_empty() {
         // Create automation entities in state machine
-        for config in &automation_configs {
+        for (loaded_index, config) in automation_configs.iter().enumerate() {
             let automation_id = config
                 .id
                 .clone()
@@ -1311,8 +1337,8 @@ async fn load_and_start_automations(hass: &HomeAssistant, config_dir: &Path) {
             if !automation_id.is_empty() {
                 let entity_id = match EntityId::new("automation", &automation_id) {
                     Ok(id) => id,
-                    Err(e) => {
-                        warn!("Invalid automation ID '{}': {}", automation_id, e);
+                    Err(_) => {
+                        warn!(loaded_index, "Invalid automation entity ID");
                         continue;
                     }
                 };
@@ -1329,8 +1355,8 @@ async fn load_and_start_automations(hass: &HomeAssistant, config_dir: &Path) {
         // Load automations into the engine
         let manager = hass.automation_engine.manager();
         let manager_guard = manager.write().await;
-        if let Err(e) = manager_guard.load(automation_configs) {
-            warn!("Failed to load automations into engine: {}", e);
+        if manager_guard.load(automation_configs).is_err() {
+            warn!("Failed to load automations into engine");
         }
     }
 

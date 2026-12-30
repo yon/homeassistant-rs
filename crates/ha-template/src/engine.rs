@@ -8,7 +8,7 @@ use crate::filters;
 use crate::globals;
 use crate::states::{self, StatesObject};
 use ha_state_store::StateStore;
-use minijinja::{Environment, Value};
+use minijinja::{escape_formatter, value::ValueKind, Environment, Value};
 use std::sync::Arc;
 use tracing::debug;
 
@@ -201,7 +201,7 @@ impl TemplateEngine {
 
     /// Render a template string
     pub fn render(&self, template: &str) -> TemplateResult<String> {
-        debug!("Rendering template: {}", template);
+        debug!("Rendering template");
 
         let tmpl = self.env.template_from_str(template)?;
         let result = tmpl.render(())?;
@@ -218,6 +218,33 @@ impl TemplateEngine {
         let tmpl = self.env.template_from_str(template)?;
         let result = tmpl.render(context)?;
         Ok(result)
+    }
+
+    /// Compile a template without rendering it or reading runtime state.
+    pub fn validate_syntax(source: &str) -> TemplateResult<()> {
+        Environment::new().template_from_str(source)?;
+        Ok(())
+    }
+
+    /// Render a script availability template and test the truth of its result.
+    pub fn render_truth_with_context(
+        &self,
+        source: &str,
+        context: impl serde::Serialize,
+    ) -> TemplateResult<bool> {
+        // Preserve Jinja's rendered tokens for booleans and None. A rendered
+        // string such as "false" is nonempty text, not the boolean False.
+        let mut env = self.env.clone();
+        env.set_formatter(|out, state, value| {
+            match value.kind() {
+                ValueKind::Bool => out.write_str(if value.is_true() { "True" } else { "False" })?,
+                ValueKind::None => out.write_str("None")?,
+                _ => return escape_formatter(out, state, value),
+            }
+            Ok(())
+        });
+        let rendered = env.template_from_str(source)?.render(context)?;
+        Ok(rendered_truth(&rendered))
     }
 
     /// Evaluate a template and return the value
@@ -403,6 +430,51 @@ fn normalize_escape_sequences(content: &str) -> String {
     }
 
     result
+}
+
+// The stock renderer keeps strings as text and only interprets plain decimal
+// numbers. Recognize false literal results without evaluating rendered text.
+fn rendered_truth(rendered: &str) -> bool {
+    let mut text = rendered.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let mut grouped = false;
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|text| text.strip_suffix(')'))
+    {
+        grouped = true;
+        text = inner.trim();
+    }
+    if matches!(
+        text,
+        "" | "False" | "None" | "b''" | "b\"\"" | "B''" | "B\"\""
+    ) {
+        return false;
+    }
+    for (open, close) in [('[', ']'), ('{', '}')] {
+        if text
+            .strip_prefix(open)
+            .and_then(|text| text.strip_suffix(close))
+            .is_some_and(|inner| inner.trim().is_empty())
+        {
+            return false;
+        }
+    }
+    if text
+        .strip_prefix("set(")
+        .and_then(|text| text.strip_suffix(')'))
+        .is_some_and(|inner| inner.trim().is_empty())
+    {
+        return false;
+    }
+    // Grouped numbers and scientific notation are text under the stock rule.
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let plain_decimal = !grouped
+        && !matches!(digits.as_bytes(), [b'0', b'0'..=b'9', ..])
+        && digits.bytes().all(|c| c.is_ascii_digit() || c == b'.');
+    !plain_decimal || text.parse::<f64>() != Ok(0.0)
 }
 
 #[cfg(test)]

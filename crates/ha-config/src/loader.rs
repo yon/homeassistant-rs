@@ -52,7 +52,7 @@ impl YamlLoader {
     /// Load and process a YAML file
     pub fn load_file(&mut self, path: impl AsRef<Path>) -> ConfigResult<Value> {
         let path = self.resolve_path(path.as_ref());
-        debug!("Loading YAML file: {:?}", path);
+        debug!("Loading YAML file");
 
         // Check for circular includes
         if self.include_stack.contains(&path) {
@@ -114,7 +114,7 @@ impl YamlLoader {
         let tag = tagged.tag.to_string();
         let value = tagged.value;
 
-        trace!("Processing tag '{}' with value {:?}", tag, value);
+        trace!("Processing YAML tag");
 
         match tag.as_str() {
             "!include" => self.process_include(value, source_path),
@@ -138,7 +138,7 @@ impl YamlLoader {
     /// Process !include tag
     fn process_include(&mut self, value: Value, source_path: &Path) -> ConfigResult<Value> {
         let include_path = self.value_to_path(&value, source_path)?;
-        debug!("Including file: {:?}", include_path);
+        debug!("Including YAML file");
         self.load_file(&include_path)
     }
 
@@ -149,7 +149,7 @@ impl YamlLoader {
         source_path: &Path,
     ) -> ConfigResult<Value> {
         let dir_path = self.value_to_path(&value, source_path)?;
-        debug!("Including directory as list: {:?}", dir_path);
+        debug!("Including directory as list");
 
         let files = self.get_yaml_files(&dir_path)?;
         let mut result = Vec::new();
@@ -169,7 +169,7 @@ impl YamlLoader {
         source_path: &Path,
     ) -> ConfigResult<Value> {
         let dir_path = self.value_to_path(&value, source_path)?;
-        debug!("Including directory as merged list: {:?}", dir_path);
+        debug!("Including directory as merged list");
 
         let files = self.get_yaml_files(&dir_path)?;
         let mut result = Vec::new();
@@ -192,7 +192,7 @@ impl YamlLoader {
         source_path: &Path,
     ) -> ConfigResult<Value> {
         let dir_path = self.value_to_path(&value, source_path)?;
-        debug!("Including directory as named mapping: {:?}", dir_path);
+        debug!("Including directory as named mapping");
 
         let files = self.get_yaml_files(&dir_path)?;
         let mut result = serde_yaml::Mapping::new();
@@ -217,7 +217,7 @@ impl YamlLoader {
         source_path: &Path,
     ) -> ConfigResult<Value> {
         let dir_path = self.value_to_path(&value, source_path)?;
-        debug!("Including directory as merged mapping: {:?}", dir_path);
+        debug!("Including directory as merged mapping");
 
         let files = self.get_yaml_files(&dir_path)?;
         let mut result = serde_yaml::Mapping::new();
@@ -247,7 +247,7 @@ impl YamlLoader {
         };
 
         let secret_value = self.secrets.get(&key)?;
-        debug!("Substituted secret: {}", key);
+        debug!("Substituted secret");
         Ok(Value::String(secret_value.to_string()))
     }
 
@@ -271,12 +271,12 @@ impl YamlLoader {
 
         match std::env::var(var_name) {
             Ok(env_value) => {
-                debug!("Substituted env var: {}", var_name);
+                debug!("Substituted environment variable");
                 Ok(Value::String(env_value))
             }
             Err(_) => {
                 if let Some(default) = default_value {
-                    debug!("Using default for env var {}: {}", var_name, default);
+                    debug!("Using environment variable default");
                     Ok(Value::String(default))
                 } else {
                     Err(ConfigError::EnvVarNotFound {

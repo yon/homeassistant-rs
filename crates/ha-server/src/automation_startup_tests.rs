@@ -128,3 +128,31 @@ fn startup_rejects_a_malformed_only_rule_with_an_index_and_no_secret_in_logs() {
         "warning must locate a rejected single mapping as the first entry"
     );
 }
+
+#[test]
+fn startup_rejects_a_bad_environment_default_without_logging_its_value_at_trace() {
+    const NAME: &str = "HA_SYNTHETIC_AUTOMATION_TEST_MISSING_ENABLED";
+    const DEFAULT: &str = "SYNTHETIC_PRIVATE_ENABLED_DEFAULT";
+    assert!(
+        std::env::var_os(NAME).is_none(),
+        "this fixture needs a missing setting"
+    );
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("configuration.yaml"),
+        format!("automation:\n  id: malformed_only\n  enabled: !env_var {NAME} {DEFAULT}\n"),
+    )
+    .unwrap();
+
+    let (loaded, logs) = load_with_logs(&dir);
+    assert!(loaded.is_empty(), "the malformed rule must not be loaded");
+    let diagnostics: Vec<_> = warnings(&logs).collect();
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("expected one warning for the rejected rule");
+    };
+    assert!(diagnostic.contains("automation[0]") && diagnostic.contains("invalid"));
+    assert!(
+        !logs.contains(DEFAULT),
+        "startup logged the fallback setting"
+    );
+}

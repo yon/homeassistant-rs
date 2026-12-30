@@ -7,8 +7,8 @@
 #![allow(clippy::too_many_arguments)]
 
 use ha_automation::{
-    Automation, AutomationManager, ConditionEvaluator, EvalContext, ExecutionMode, TriggerData,
-    TriggerEvalContext, TriggerEvaluator,
+    Automation, AutomationManager, ConditionError, ConditionEvaluator, EvalContext, ExecutionMode,
+    TriggerData, TriggerError, TriggerEvalContext, TriggerEvaluator,
 };
 use ha_core::Event;
 use ha_event_bus::EventBus;
@@ -24,6 +24,40 @@ use tracing::{debug, error, info, trace, warn};
 
 #[cfg(test)]
 mod tests;
+
+// Runtime errors can carry resolved configuration or live state. Only these
+// fixed categories cross the server log boundary.
+enum AutomationFailure<'a> {
+    Trigger(&'a TriggerError),
+    Condition(&'a ConditionError),
+    Script(&'a ScriptExecutorError),
+}
+
+impl AutomationFailure<'_> {
+    fn category(&self) -> &'static str {
+        use AutomationFailure::{Condition, Script, Trigger};
+
+        match self {
+            Condition(ConditionError::EntityNotFound(_))
+            | Trigger(TriggerError::EntityNotFound(_)) => "Entity not found",
+            Condition(ConditionError::InvalidConfig(_)) => "Invalid condition configuration",
+            Condition(ConditionError::InvalidState(_)) => "Invalid state value",
+            Condition(ConditionError::Template(_))
+            | Script(ScriptExecutorError::Template(_))
+            | Trigger(TriggerError::Template(_)) => "Template error",
+            Condition(ConditionError::UnsupportedDevice(_)) => "Unsupported device condition",
+            Condition(ConditionError::UnsupportedStateDuration) => "Unsupported state duration",
+            Script(ScriptExecutorError::ActionError(_)) => "Action error",
+            Script(ScriptExecutorError::ConditionFailed) => "Condition failed",
+            Script(ScriptExecutorError::InvalidAction(_)) => "Invalid action",
+            Script(ScriptExecutorError::MaxRunsExceeded) => "Max runs exceeded",
+            Script(ScriptExecutorError::ServiceCallFailed(_)) => "Service call failed",
+            Script(ScriptExecutorError::Stopped(_)) => "Script stopped",
+            Script(ScriptExecutorError::Timeout) => "Timeout waiting for trigger",
+            Trigger(TriggerError::InvalidConfig(_)) => "Invalid trigger configuration",
+        }
+    }
+}
 
 /// Automation engine that orchestrates trigger→condition→action flow
 pub struct AutomationEngine {
@@ -206,7 +240,7 @@ impl AutomationEngine {
         condition_evaluator: &Arc<ConditionEvaluator>,
         executing: &Arc<RwLock<HashMap<String, usize>>>,
     ) {
-        trace!(event_type = %event.event_type, "Processing event");
+        trace!("Processing event");
 
         let manager_guard = manager.read().await;
         let automations = manager_guard.all();
@@ -258,7 +292,7 @@ impl AutomationEngine {
                     Err(e) => {
                         warn!(
                             automation_id = %automation.id,
-                            error = %e,
+                            error = AutomationFailure::Trigger(&e).category(),
                             "Error evaluating trigger"
                         );
                     }
@@ -296,7 +330,6 @@ impl AutomationEngine {
             if !can_run {
                 debug!(
                     automation_id = %automation_id,
-                    mode = ?automation.mode,
                     current_runs,
                     "Cannot run automation due to execution mode limits"
                 );
@@ -324,7 +357,7 @@ impl AutomationEngine {
                 Err(e) => {
                     error!(
                         automation_id = %automation_id,
-                        error = %e,
+                        error = AutomationFailure::Condition(&e).category(),
                         "Error evaluating conditions"
                     );
                     false
@@ -371,20 +404,9 @@ impl AutomationEngine {
                 );
             }
             Err(error) => {
-                // Script errors can carry configuration values resolved from secrets.
-                let category = match error {
-                    ScriptExecutorError::InvalidAction(_) => "Invalid action",
-                    ScriptExecutorError::ServiceCallFailed(_) => "Service call failed",
-                    ScriptExecutorError::Template(_) => "Template error",
-                    ScriptExecutorError::ConditionFailed => "Condition failed",
-                    ScriptExecutorError::Timeout => "Timeout waiting for trigger",
-                    ScriptExecutorError::Stopped(_) => "Script stopped",
-                    ScriptExecutorError::ActionError(_) => "Action error",
-                    ScriptExecutorError::MaxRunsExceeded => "Max runs exceeded",
-                };
                 error!(
                     automation_id = %automation_id,
-                    error = category,
+                    error = AutomationFailure::Script(&error).category(),
                     "Automation execution failed"
                 );
             }

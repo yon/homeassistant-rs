@@ -1,14 +1,19 @@
 //! Checked condition configuration in a script sequence.
 
-use super::{Action, ChooseAction, ConditionAction, IfAction};
+use super::{Action, ConditionAction};
 use ha_automation::condition::config::{
     self, ConditionStep, ConfigError, Issue, IssueCode, Normalized, PathPart, Report, Schema,
 };
+use ha_template::TemplateEngine;
 use serde::de::DeserializeOwned;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Map, Value};
 
+mod branch;
+pub(crate) use branch::Branch;
+
 const BASE_OPTIONS: [&str; 4] = ["alias", "note", "continue_on_error", "enabled"];
+const SERVICE_NAMES: [&str; 3] = ["action", "service", "service_template"];
 
 #[derive(Clone, Copy)]
 enum Owner {
@@ -69,7 +74,7 @@ impl Owner {
             (Self::If, &["if"], Some(&["then", "else"])),
             (
                 Self::Service,
-                &["action", "service", "service_template"],
+                &SERVICE_NAMES,
                 Some(&[
                     "data",
                     "data_template",
@@ -95,6 +100,9 @@ impl Owner {
             .iter()
             .find(|(_, keys, _)| keys.iter().any(|name| map.contains_key(*name)))
             .ok_or_else(|| invalid(path.to_vec(), "Unable to determine action", None))?;
+        if matches!(owner, Self::Service) {
+            check_service_name(map, path)?;
+        }
         let Some(options) = options else {
             return Ok((owner, map));
         };
@@ -118,6 +126,47 @@ impl Owner {
     }
 }
 
+fn check_service_name(map: &Map<String, Value>, path: &[PathPart]) -> Result<(), ConfigError> {
+    let mut names = SERVICE_NAMES
+        .iter()
+        .filter_map(|&spelling| map.get(spelling).map(|name| (spelling, name)));
+    let Some((spelling, name)) = names.next() else {
+        return Err(invalid(
+            path.to_vec(),
+            "required service name not provided",
+            Some(IssueCode::Required),
+        ));
+    };
+    if names.next().is_some() {
+        if map.contains_key("service") && map.contains_key("action") {
+            return Err(invalid(
+                path.to_vec(),
+                "Cannot specify both 'service' and 'action'. Please use 'action' only.",
+                None,
+            ));
+        }
+        return Err(invalid(
+            key(path, "<service name>"),
+            "two or more values in the same group of exclusion 'service name'",
+            None,
+        ));
+    }
+    let Some(name) = name.as_str() else {
+        return Err(invalid(
+            key(path, spelling),
+            "expected a service name string",
+            Some(IssueCode::Type),
+        ));
+    };
+    if TemplateEngine::is_template(name) {
+        return Err(ConfigError::Unsupported {
+            path: key(path, spelling),
+            feature: "templated script service names".into(),
+        });
+    }
+    Ok(())
+}
+
 fn invalid(path: Vec<PathPart>, message: &str, code: Option<IssueCode>) -> ConfigError {
     ConfigError::Invalid(vec![Issue {
         path,
@@ -128,46 +177,6 @@ fn invalid(path: Vec<PathPart>, message: &str, code: Option<IssueCode>) -> Confi
 
 fn decode<T: DeserializeOwned>(input: &Value) -> Result<T, String> {
     T::deserialize(input).map_err(|error| error.to_string())
-}
-
-fn validate_guard_for_skip(input: &Value, path: &[PathPart]) -> Result<(), String> {
-    config::validate_condition_list_for_skip(input).map_err(|mut error| {
-        let qualify = |relative: &mut Vec<PathPart>| {
-            let mut qualified = path.to_vec();
-            qualified.append(relative);
-            *relative = qualified;
-        };
-        match &mut error {
-            ConfigError::Invalid(issues) => {
-                for issue in issues {
-                    qualify(&mut issue.path);
-                }
-            }
-            ConfigError::Unsupported { path, .. } => qualify(path),
-        }
-        error.to_string()
-    })
-}
-
-fn validate_disabled_branch(owner: Owner, input: &Value) -> Result<bool, String> {
-    match owner {
-        Owner::Choose => {
-            let choose_path = key(&[], "choose");
-            for (index, option) in decode::<ChooseAction<Value>>(input)?
-                .choose
-                .iter()
-                .enumerate()
-            {
-                let path = key(&at(&choose_path, PathPart::Index(index)), "conditions");
-                validate_guard_for_skip(&option.conditions, &path)?;
-            }
-        }
-        Owner::If => {
-            validate_guard_for_skip(&decode::<IfAction<Value>>(input)?.r#if, &key(&[], "if"))?;
-        }
-        _ => return Ok(false),
-    }
-    Ok(true)
 }
 
 fn at(path: &[PathPart], part: PathPart) -> Vec<PathPart> {
@@ -306,14 +315,26 @@ fn checked_action(input: &Value, path: &[PathPart]) -> Result<CheckedAction, Con
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Executable<'a> {
+    Action(Action),
+    Branch(Branch<'a>),
+}
+
 /// Select the action before decoding its payload. `None` is a checked disabled step.
-pub(crate) fn executable_action(input: &Value) -> Result<Option<Action>, String> {
+pub(crate) fn executable_action(input: &Value) -> Result<Option<Executable<'_>>, String> {
     let (owner, map) = Owner::checked(input, &[]).map_err(|error| error.to_string())?;
-    if map.get("enabled") == Some(&Value::Bool(false)) && validate_disabled_branch(owner, input)? {
-        return Ok(None);
+    match owner {
+        Owner::Choose | Owner::If => Branch::admit(owner, input, map)
+            .map(|branch| Some(Executable::Branch(branch)))
+            .map_err(|error| error.to_string()),
+        _ => decode_action(owner, input).map(|action| action.map(Executable::Action)),
     }
+}
+
+fn decode_action(owner: Owner, input: &Value) -> Result<Option<Action>, String> {
     let action = match owner {
-        Owner::Choose => decode(input).map(Action::Choose),
+        Owner::Choose | Owner::If => unreachable!("branches must pass shared admission"),
         Owner::Condition => {
             let ConditionStep::Evaluate { condition, alias } =
                 config::executable_action(input).map_err(|error| error.to_string())?
@@ -331,7 +352,6 @@ pub(crate) fn executable_action(input: &Value) -> Result<Option<Action>, String>
             Err("selected script action has no native executor".into())
         }
         Owner::Event => decode(input).map(Action::Event),
-        Owner::If => decode(input).map(Action::If),
         Owner::Parallel => decode(input).map(Action::Parallel),
         Owner::Repeat => decode(input).map(Action::Repeat),
         Owner::Scene => decode(input).map(Action::Scene),

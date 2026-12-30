@@ -1,9 +1,9 @@
 use super::{ConditionStep, ConfigError, PathPart, Report, TemplateSource};
 use crate::condition::{
-    Condition, DeviceCondition, NumericStateCondition, StateCondition, TemplateCondition,
+    Condition, DeviceCondition, NumericStateBounds, NumericStateCondition, StateCondition,
+    TemplateCondition,
 };
-use crate::trigger::{EntityIdSpec, NumericValue};
-use ha_core::EntityId;
+use crate::trigger::EntityIdSpec;
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +59,6 @@ pub(super) struct CheckedState {
     pub(super) mode: MatchMode,
     pub(super) timing: StateTiming,
     pub(super) unresolved_registry_ids: bool,
-    pub(super) explicit_regex: bool,
 }
 
 #[derive(Debug)]
@@ -68,56 +67,17 @@ pub(super) enum StateTiming {
     Held,
 }
 
-#[derive(Debug)]
-pub(super) enum Threshold {
-    Float(f64),
-    Reference(EntityId),
-}
-
-impl Threshold {
-    fn project(&self) -> Value {
-        match self {
-            Self::Float(value) => json!(value),
-            Self::Reference(id) => json!(id),
-        }
-    }
-
-    fn to_runtime(&self) -> NumericValue {
-        match self {
-            Self::Float(value) => NumericValue::Literal(*value),
-            Self::Reference(id) => NumericValue::Entity(id.to_string()),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(super) enum Bounds {
-    Above(Threshold),
-    Below(Threshold),
-    Between { above: Threshold, below: Threshold },
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Evaluation {
     Native,
     LegacyExtension,
 }
 
-impl Bounds {
-    fn fields<T>(&self, map: impl Fn(&Threshold) -> T) -> (Option<T>, Option<T>) {
-        match self {
-            Self::Above(above) => (Some(map(above)), None),
-            Self::Below(below) => (None, Some(map(below))),
-            Self::Between { above, below } => (Some(map(above)), Some(map(below))),
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(super) struct CheckedNumericState {
     pub(super) entities: EntityIdSpec,
     pub(super) unresolved_registry_ids: bool,
-    pub(super) bounds: Bounds,
+    pub(super) bounds: NumericStateBounds,
     pub(super) attribute: Option<String>,
     pub(super) value_template: Option<String>,
 }
@@ -125,10 +85,10 @@ pub(super) struct CheckedNumericState {
 impl CheckedNumericState {
     fn project(&self, path: &[PathPart], report: &mut Report) -> Value {
         let mut value = json!({"condition":"numeric_state", "entity_id":self.entities.ids()});
-        let (above, below) = self.bounds.fields(Threshold::project);
+        let (above, below) = self.bounds.fields();
         for (name, bound) in [("above", above), ("below", below)] {
             if let Some(bound) = bound {
-                value[name] = bound;
+                value[name] = json!(bound);
             }
         }
         if let Some(attribute) = &self.attribute {
@@ -148,12 +108,10 @@ impl CheckedNumericState {
         if self.unresolved_registry_ids {
             return Err("numeric state unresolved registry reference");
         }
-        let (above, below) = self.bounds.fields(Threshold::to_runtime);
         Ok(NumericStateCondition {
             entity_id: self.entities,
             attribute: self.attribute,
-            above,
-            below,
+            bounds: self.bounds,
             value_template: self.value_template,
         })
     }
@@ -230,9 +188,6 @@ impl Checked {
                     "match": match spec.mode { MatchMode::All => "all", MatchMode::Any => "any" }});
                 if let Some(attribute) = &spec.state.attribute {
                     value["attribute"] = json!(attribute);
-                }
-                if spec.explicit_regex {
-                    value["match_regex"] = json!(spec.state.match_regex);
                 }
                 value
             }

@@ -153,9 +153,19 @@ pub fn executable_action(input: &Value) -> Result<ConditionStep, ConfigError> {
 
 /// Check guards of a disabled branch without requiring a runtime evaluator.
 pub fn validate_condition_list_for_skip(input: &Value) -> Result<(), ConfigError> {
-    check_condition_list(input)?
-        .iter()
-        .try_for_each(Checked::check_skip)
+    validate_for_skip_at(Schema::Conditions, input, &[])
+}
+
+/// Check condition structure at a caller's path without requiring a runtime evaluator.
+pub fn validate_for_skip_at(
+    schema: Schema,
+    input: &Value,
+    path: &[PathPart],
+) -> Result<(), ConfigError> {
+    match check(schema, input, path, true)? {
+        CheckedInput::Single(condition) => condition.check_skip(),
+        CheckedInput::List(conditions) => conditions.iter().try_for_each(Checked::check_skip),
+    }
 }
 
 /// Admit a condition for the legacy Python evaluator, which already accepts
