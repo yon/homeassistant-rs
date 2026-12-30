@@ -5,16 +5,23 @@
 use ha_core::unit_system::ConfiguredSystemName;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
 use serde_yaml::Value;
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::Path;
 
 use crate::error::{ConfigError, ConfigResult};
-use crate::loader::load_yaml;
+use crate::loader::YamlLoader;
 
 fn truncated_in_range(number: f64, range: Range<f64>) -> Option<f64> {
     let integer = number.trunc();
     range.contains(&integer).then_some(integer)
 }
+
+const EXPECTED_COORDINATE: &str = "expected a finite coordinate";
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Coordinate(#[serde(deserialize_with = "deserialize_coordinate")] f64);
 
 fn deserialize_coordinate<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
@@ -22,7 +29,7 @@ where
 {
     use serde::de::Error;
     let value = Value::deserialize(deserializer)?;
-    match value {
+    let number = match value {
         Value::Number(n) => n.as_f64().ok_or_else(|| D::Error::custom("invalid number")),
         Value::String(s) => s
             .trim()
@@ -31,6 +38,11 @@ where
         Value::Bool(flag) => Ok(f64::from(u8::from(flag))),
         Value::Null => Ok(0.0),
         _ => Err(D::Error::custom("expected a number, string, or boolean")),
+    }?;
+    if number.is_finite() {
+        Ok(number)
+    } else {
+        Err(D::Error::custom(EXPECTED_COORDINATE))
     }
 }
 
@@ -52,8 +64,7 @@ where
             .as_i64()
             .and_then(|integer| i32::try_from(integer).ok())
             .ok_or_else(|| D::Error::custom("integer out of range")),
-        Value::String(s) => s
-            .trim()
+        Value::String(s) => decimal_text(&s)
             .parse::<i32>()
             .map_err(|_| D::Error::custom("invalid integer string")),
         Value::Bool(flag) => Ok(i32::from(flag)),
@@ -75,6 +86,25 @@ fn location_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D
 
 const EXPECTED_RADIUS: &str = "expected a nonnegative integer in the unsigned 64-bit range";
 
+// Decimal strings can contain an underscore between digits. Leave invalid
+// separators alone so the checked integer parser rejects them.
+fn decimal_text(text: &str) -> Cow<'_, str> {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if text.contains('_')
+        && bytes.iter().enumerate().all(|(i, byte)| {
+            *byte != b'_'
+                || (i != 0
+                    && bytes[i - 1].is_ascii_digit()
+                    && bytes.get(i + 1).is_some_and(u8::is_ascii_digit))
+        })
+    {
+        Cow::Owned(text.replace('_', ""))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(transparent)]
 struct Radius(#[serde(deserialize_with = "deserialize_radius")] u64);
@@ -88,7 +118,7 @@ fn deserialize_radius<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64,
             .map(|integer| integer as u64),
         Value::Number(n) => n.as_u64(),
         Value::String(text) => {
-            let text = text.trim();
+            let text = decimal_text(&text);
             text.parse()
                 .ok()
                 .or_else(|| (text.parse::<i64>().ok() == Some(0)).then_some(0))
@@ -386,8 +416,7 @@ fn take_setting<T: DeserializeOwned>(
 impl CoreConfig {
     /// Load core configuration from a config directory
     pub fn load(config_dir: impl AsRef<Path>) -> ConfigResult<Self> {
-        let config_dir = config_dir.as_ref();
-        let yaml = load_yaml(config_dir, "configuration.yaml")?;
+        let yaml = YamlLoader::new(config_dir.as_ref())?.load_core_config()?;
 
         Self::from_yaml(&yaml)
     }
@@ -412,6 +441,8 @@ impl CoreConfig {
 
         let unit_system = take_setting(&mut section, "unit_system", EXPECTED_UNIT_SYSTEM)?;
         let radius = take_setting::<Radius>(&mut section, "radius", EXPECTED_RADIUS)?;
+        let latitude = take_setting::<Coordinate>(&mut section, "latitude", EXPECTED_COORDINATE)?;
+        let longitude = take_setting::<Coordinate>(&mut section, "longitude", EXPECTED_COORDINATE)?;
 
         let mut config: Self =
             serde_yaml::from_value(section).map_err(|_| ConfigError::InvalidValue {
@@ -423,6 +454,12 @@ impl CoreConfig {
         }
         if let Some(Radius(radius)) = radius {
             config.radius = radius;
+        }
+        if let Some(Coordinate(latitude)) = latitude {
+            config.latitude = latitude;
+        }
+        if let Some(Coordinate(longitude)) = longitude {
+            config.longitude = longitude;
         }
 
         Ok(config)

@@ -28,6 +28,7 @@ mod config_response;
 mod core_config;
 mod error;
 mod loader;
+mod location_yaml;
 mod secrets;
 
 pub use config_response::{ConfigApiResponse, ConfigApiSurface};
