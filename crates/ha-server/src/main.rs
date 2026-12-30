@@ -1518,6 +1518,53 @@ mod tests {
         assert_eq!(config.unit_system().temperature, "°C");
     }
 
+    fn assert_configuration_defaults(documents: &[&str]) {
+        let dir = TempDir::new().unwrap();
+        let mut rejected = Vec::new();
+        for yaml in documents {
+            write_startup_config(&dir, yaml);
+            match load_config(dir.path()) {
+                Ok(config) => {
+                    assert_eq!(config.name, "Home", "{yaml:?}");
+                    assert_eq!(config.latitude, 0.0, "{yaml:?}");
+                    assert_eq!(config.time_zone, "UTC", "{yaml:?}");
+                    assert_eq!(config.unit_system().temperature, "°C", "{yaml:?}");
+                }
+                Err(_) => rejected.push(yaml),
+            }
+        }
+        assert!(rejected.is_empty(), "startup rejected {rejected:?}");
+    }
+
+    #[test]
+    fn startup_uses_defaults_for_empty_comment_only_and_null_documents() {
+        assert_configuration_defaults(&["", "# No integrations configured\n", "null\n", "{}\n"]);
+    }
+
+    #[test]
+    fn startup_uses_defaults_for_empty_or_falsy_homeassistant_sections() {
+        assert_configuration_defaults(&[
+            "homeassistant: {}\n",
+            "homeassistant:\n",
+            "homeassistant: false\n",
+            "homeassistant: []\n",
+            "homeassistant: 0\n",
+            "homeassistant: ''\n",
+        ]);
+    }
+
+    #[test]
+    fn startup_rejects_non_mapping_documents_even_when_falsy() {
+        let dir = TempDir::new().unwrap();
+        for yaml in ["false\n", "[]\n", "5\n"] {
+            write_startup_config(&dir, yaml);
+            assert!(
+                matches!(load_config(dir.path()), Err(ConfigError::InvalidValue { key, .. }) if key == "root"),
+                "{yaml:?} must be rejected at the document root"
+            );
+        }
+    }
+
     #[test]
     fn startup_keeps_location_and_units_from_valid_yaml() {
         let dir = TempDir::new().unwrap();

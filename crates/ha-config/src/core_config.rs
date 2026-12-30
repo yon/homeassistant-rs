@@ -3,7 +3,7 @@
 //! Parses the `homeassistant:` section from configuration.yaml
 
 use ha_core::unit_system::ConfiguredSystemName;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
 use serde_yaml::Value;
 use std::path::Path;
 
@@ -163,23 +163,23 @@ pub enum UnitSystemConfig {
     Custom(UnitSystem),
 }
 
+const EXPECTED_UNIT_SYSTEM: &str =
+    "expected `metric`, `us_customary`, `imperial`, or a custom unit map";
+
 impl<'de> Deserialize<'de> for UnitSystemConfig {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-
-        const EXPECTED: &str =
-            "expected `metric`, `us_customary`, `imperial`, or a custom unit map";
 
         match Value::deserialize(deserializer)? {
             // The loader may have substituted a secret or environment value.
             Value::String(name) => name
                 .parse()
                 .map(Self::Named)
-                .map_err(|_| D::Error::custom(EXPECTED)),
+                .map_err(|_| D::Error::custom(EXPECTED_UNIT_SYSTEM)),
             mapping @ Value::Mapping(_) => serde_yaml::from_value(mapping)
                 .map(Self::Custom)
-                .map_err(D::Error::custom),
-            _ => Err(D::Error::custom(EXPECTED)),
+                .map_err(|_| D::Error::custom(EXPECTED_UNIT_SYSTEM)),
+            _ => Err(D::Error::custom(EXPECTED_UNIT_SYSTEM)),
         }
     }
 }
@@ -251,6 +251,37 @@ impl Default for CoreConfig {
     }
 }
 
+// Stock normalizes a falsy top-level section to an empty mapping. It does not
+// apply that rule to the document itself or to fields within a section.
+fn empty_section(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::Number(number) => number.as_f64() == Some(0.0),
+        Value::String(string) => string.is_empty(),
+        Value::Sequence(sequence) => sequence.is_empty(),
+        Value::Mapping(mapping) => mapping.is_empty(),
+        _ => false,
+    }
+}
+
+fn take_setting<T: DeserializeOwned>(
+    section: &mut Value,
+    field: &str,
+    expected: &str,
+) -> ConfigResult<Option<T>> {
+    section
+        .as_mapping_mut()
+        .and_then(|mapping| mapping.remove(field))
+        .map(|value| {
+            // Serde errors can quote a resolved secret or environment value.
+            serde_yaml::from_value(value).map_err(|_| ConfigError::InvalidValue {
+                key: format!("homeassistant.{field}"),
+                reason: expected.to_string(),
+            })
+        })
+        .transpose()
+}
+
 impl CoreConfig {
     /// Load core configuration from a config directory
     pub fn load(config_dir: impl AsRef<Path>) -> ConfigResult<Self> {
@@ -262,37 +293,35 @@ impl CoreConfig {
 
     /// Parse core configuration from YAML value
     pub fn from_yaml(yaml: &Value) -> ConfigResult<Self> {
+        if yaml.is_null() {
+            return Ok(Self::default());
+        }
         let mapping = yaml.as_mapping().ok_or_else(|| ConfigError::InvalidValue {
             key: "root".to_string(),
             reason: "configuration must be a mapping".to_string(),
         })?;
 
-        // Get the homeassistant section, or use defaults
-        let mut ha_section = mapping
-            .get(Value::String("homeassistant".to_string()))
-            .cloned()
-            .unwrap_or(Value::Mapping(serde_yaml::Mapping::new()));
+        let Some(section) = mapping
+            .get("homeassistant")
+            .filter(|value| !empty_section(value))
+        else {
+            return Ok(Self::default());
+        };
+        let mut section = section.clone();
 
-        // Decode the field once with its own diagnostic path.
-        let unit_system = ha_section
-            .as_mapping_mut()
-            .and_then(|section| section.remove("unit_system"))
-            .map(|value| {
-                serde_yaml::from_value(value).map_err(|e| ConfigError::InvalidValue {
-                    key: "homeassistant.unit_system".to_string(),
-                    reason: e.to_string(),
-                })
-            })
-            .transpose()?;
+        let unit_system = take_setting(&mut section, "unit_system", EXPECTED_UNIT_SYSTEM)?;
+        let radius = take_setting(&mut section, "radius", "expected an integer")?;
 
-        // Parse the homeassistant section
-        let mut config: CoreConfig =
-            serde_yaml::from_value(ha_section).map_err(|e| ConfigError::InvalidValue {
+        let mut config: Self =
+            serde_yaml::from_value(section).map_err(|_| ConfigError::InvalidValue {
                 key: "homeassistant".to_string(),
-                reason: e.to_string(),
+                reason: "check the types and formats of the settings in this section".to_string(),
             })?;
         if let Some(unit_system) = unit_system {
             config.unit_system = unit_system;
+        }
+        if let Some(radius) = radius {
+            config.radius = radius;
         }
 
         Ok(config)
