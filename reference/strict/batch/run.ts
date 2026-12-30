@@ -2,13 +2,14 @@ import { strict as assert } from 'node:assert';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { parseArgs } from 'node:util';
+import { isDeepStrictEqual, parseArgs } from 'node:util';
 import pin from '../../manifest.json';
+import { canonical, enrolled, membershipTuple, verifyCohortInventory } from './cohort';
 import { type Control, launchContainers } from './container';
 import { type BatchEvidence, type Trace, checkSharedFault, checkStock, faultCallInventory, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
 import { finiteFloat, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
 import { type Mutation, buildPytest, buildRust, committedHead, committedTree } from './images';
-import { checkUnitMessage, finite, object, readBatchMessage, result, uuid } from './protocol';
+import { checkBatchMessage, checkUnitMessage, finite, object, readBatchMessage, result, uuid } from './protocol';
 import { type RelayPlan, relayStrictBatch } from './relay';
 import { captureStock, prepareUpstream } from './stock';
 import { type Suite, selectSuite, suiteInfo } from './suites';
@@ -17,20 +18,38 @@ const requiredFaults = {
   units: ['arithmetic-factory', 'ratio', 'allow_none', 'type-error', 'invalid-label'],
   template: ['enum', 'identifier'],
   scaling: ['states', 'int_states', 'scale', 'scale_to_int'],
+  'unit-system': ['metric-wind', 'us-wind', 'membership', 'lookup', 'constructor', 'default', 'reading'],
 } as const;
 type Kind = typeof requiredFaults[Suite][number];
 type Fault = BatchEvidence['approved']['fault'] & { kind: Kind; mutation: Mutation };
-type Manifest = Pick<BatchEvidence['approved'], 'tolerance'> & {
+type Manifest = Pick<BatchEvidence['approved'], 'tolerance' | 'cohort' | 'catalog' | 'errorDetails'> & {
   stockContentSha256: string;
   faults: readonly Fault[];
 };
 
-export function stockContentSha256(observations: string, runId: string) {
+export function stockContentSha256(observations: string, runId: string, cohort?: ReadonlyArray<{ nodeId: string; credit: string }>) {
   uuid(runId);
   // Keep the original bytes for evidence. Only those two identity fields are
   // normalized when comparing independent captures of the same pinned suite.
   const pattern = new RegExp(`("(?:run_id|case_id)"\\s*:\\s*")${runId}(?=[:"])`, 'g');
-  return sha256(observations.replace(pattern, (_match, field: string) => `${field}00000000-0000-4000-8000-000000000000`));
+  const stableId = '00000000-0000-4000-8000-000000000000';
+  const normalized = observations.replace(pattern, (_match, field: string) => field + stableId);
+  if (!cohort) return sha256(normalized);
+  // Only complete membership calls can move. Verify the original, unsorted
+  // accounting separately and retain its actual bytes in the receipt.
+  const nodes = new Set(cohort.filter(item => item.credit === 'metadata').map(item => item.nodeId));
+  const lines = normalized.trimEnd().split('\n').map(line => readBatchMessage(line, stableId, 'unit-system'));
+  const calls = new Map<string, string[]>();
+  for (const row of lines) {
+    if (row.kind !== 'trace' || !nodes.has(row.node_id)) continue;
+    const entries = calls.get(row.node_id) ?? [];
+    entries.push(membershipTuple(row));
+    calls.set(row.node_id, entries);
+  }
+  for (const entries of calls.values()) entries.sort();
+  return sha256(lines.map(row => row.kind === 'trace' && nodes.has(row.node_id)
+    ? canonical({ node: row.node_id, seq: row.seq, tuple: calls.get(row.node_id)?.[row.seq - 1] })
+    : canonical(row)).join('\n'));
 }
 
 function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly Trace[]) {
@@ -45,6 +64,7 @@ function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly 
     assert(!changes.has(change), 'Reused mutant source change');
     changes.add(change);
     assert.equal(Boolean(fault.sharedDirect), fault.kind === 'arithmetic-factory', 'Only the shared arithmetic and factory fault has two targets');
+    assert.equal(Boolean(fault.additionalTarget), fault.kind === 'default', 'Only the unit system default has an additional target');
     if (fault.omittedAfterAssertion !== undefined) {
       assert(suite === 'scaling' && fault.kind === 'scale' && fault.seq === 1, 'Unexpected fault call omission');
       assert.deepEqual(fault.omittedAfterAssertion, [2], 'Wrong call omitted after the first scaling assertion');
@@ -57,15 +77,26 @@ function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly 
       locations.add(id);
       assert(targetCall.failure?.path === target && finite(targetCall.failure.line) && Number.isSafeInteger(targetCall.failure.line) &&
         targetCall.failure.line > 0 && typeof targetCall.failure.type === 'string' && targetCall.failure.type.length > 0, 'Missing upstream mutant failure location');
-      result(targetCall.changed, false, suite);
+      const observed = stock.filter(item => item.node_id === targetCall.nodeId && (targetCall.membershipInput
+        ? isDeepStrictEqual(item.args, targetCall.membershipInput) : item.seq === targetCall.seq));
+      assert(observed.length === 1 && observed[0].phase === 'call', 'Mutant needs one reviewed stock operation');
+      assert.equal(Boolean(targetCall.membershipInput), fault.kind === 'membership', 'Only a membership target can be selected by input');
+      if (targetCall !== fault && targetCall.omittedAfterAssertion !== undefined) {
+        assert(fault.kind === 'default' && targetCall.seq === 4, 'Unexpected additional target call omission');
+        assert.deepEqual(targetCall.omittedAfterAssertion, [5, 6, 7, 8], 'Wrong calls omitted after mass assertion');
+      }
+      result(targetCall.changed, false, suite, observed[0].op);
     }
-    const trace = stock.find(item => item.node_id === fault.nodeId && item.seq === fault.seq);
+    const trace = stock.find(item => item.node_id === fault.nodeId && (fault.membershipInput
+      ? isDeepStrictEqual(item.args, fault.membershipInput) : item.seq === fault.seq));
     assert(trace?.phase === 'call', 'Mutant target must be an observed stock call');
     switch (fault.kind) {
-      case 'enum':
-        assert(trace.op === 'template.validate' && trace.args.op === 'validate' &&
-          object(trace.args.validator, 'enum validator').kind === 'enum', 'Wrong operation for template enum fault');
+      case 'enum': {
+        const validator = object(trace.args.validator, 'enum validator');
+        assert(trace.op === 'template.validate' && trace.args.op === 'validate' && validator.kind === 'enum',
+          'Wrong operation for template enum fault');
         break;
+      }
       case 'identifier':
         assert(trace.op === 'template.validate' && trace.args.op === 'identifier' && trace.args.kind === 'repair',
           'Wrong operation for template identifier fault');
@@ -92,12 +123,28 @@ function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly 
         assert.equal(trace.op, `scaling.${fault.kind}`, 'Wrong operation for scaling fault');
         assert('ok' in trace.result, 'Mutant must target a successful scaling operation');
         break;
+      case 'metric-wind':
+      case 'us-wind':
+      case 'membership':
+        assert(trace.op === 'unit_system.converted_unit' && 'ok' in trace.result, 'Wrong unit system target fault');
+        break;
+      case 'lookup':
+      case 'constructor':
+        assert.equal(trace.op, fault.kind === 'lookup' ? 'unit_system.lookup' : 'unit_system.construct', 'Wrong unit system error fault');
+        assert('error' in trace.result && trace.result.error.code === 'ValueError', 'Expected a stock unit system error');
+        break;
+      case 'default':
+      case 'reading':
+        assert.equal(trace.op, fault.kind === 'default' ? 'unit_system.defaults' : 'unit_system.reading', 'Wrong unit system value fault');
+        assert('ok' in trace.result, 'Expected a stock unit system result');
+        break;
     }
   }
 }
 
-function receiptInputs(receipt: unknown) {
-  const records = new Set<unknown>();
+function receiptWideFields(receipt: unknown) {
+  const wide = (value: unknown) => typeof value === 'bigint' && !wireInteger(value);
+  const records = new Map<unknown, 'value' | 'ok'>();
   if (receipt === null || typeof receipt !== 'object') return records;
   const { clean, caughtCore, faults } = object(receipt, 'receipt');
   const runs = [clean, caughtCore, ...(Array.isArray(faults) ? faults.map(item => object(item, 'fault').run) : [])];
@@ -109,10 +156,12 @@ function receiptInputs(receipt: unknown) {
       const observation = object(row, 'recorded observation');
       if (observation.kind !== 'trace') continue;
       const args = object(observation.args, 'recorded arguments');
-      if (typeof args.value === 'bigint' && !wireInteger(args.value)) {
-        checkUnitMessage(observation, runId);
-        records.add(args);
-      }
+      const outcome = object(observation.result, 'recorded result');
+      if (!wide(args.value) && !wide(outcome.ok)) continue;
+      if (observation.op === 'unit_system.reading') checkBatchMessage(observation, runId, 'unit-system');
+      else checkUnitMessage(observation, runId);
+      if (wide(args.value)) records.set(args, 'value');
+      if (wide(outcome.ok)) records.set(outcome, 'ok');
     }
   }
   return records;
@@ -125,7 +174,7 @@ export async function publishBatch(output: string, verify: () => Promise<unknown
     rmSync(output, { force: true });
     const receipt = await verify();
     const pending = join(work, 'result.json');
-    writeFileSync(pending, `${stringifyExactJson(receipt, receiptInputs(receipt))}\n`, { flag: 'wx', mode: 0o600 });
+    writeFileSync(pending, `${stringifyExactJson(receipt, receiptWideFields(receipt))}\n`, { flag: 'wx', mode: 0o600 });
     renameSync(pending, output);
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -135,7 +184,7 @@ export async function publishBatch(output: string, verify: () => Promise<unknown
 async function run({ candidate, stockTrace, upstream, suite }: { candidate: string; stockTrace?: string; upstream?: string; suite: Suite }) {
   const info = suiteInfo(suite);
   const { target, testDigest } = info;
-  const planFile = { units: 'unit-plan.json', template: 'template-plan.json', scaling: 'scaling-plan.json' }[suite];
+  const planFile = { units: 'unit-plan.json', template: 'template-plan.json', scaling: 'scaling-plan.json', 'unit-system': 'unit-system-plan.json' }[suite];
   const manifestBytes = readFileSync(join(import.meta.dir, planFile));
   const manifest = object(parseExactJson(manifestBytes.toString()), 'reviewed manifest') as unknown as Manifest;
   assert(Array.isArray(manifest.tolerance) && Array.isArray(manifest.faults), 'Incomplete reviewed batch manifest');
@@ -151,22 +200,28 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
     const firstLine = observationJsonl.split('\n', 1)[0];
     const runId = stockTrace ? object(JSON.parse(firstLine), 'stock inventory').run_id : newRunId;
     assert(typeof runId === 'string', 'Missing stock run identity');
-    assert.equal(stockContentSha256(observationJsonl, runId), manifest.stockContentSha256, 'Wrong reviewed stock content');
+    assert.equal(stockContentSha256(observationJsonl, runId, manifest.cohort), manifest.stockContentSha256, 'Wrong reviewed stock content');
     const inventory = readBatchMessage(firstLine, runId, suite);
     assert(inventory.kind === 'inventory' && inventory.cases.length === info.cases, 'Wrong pinned test inventory size');
-    const cases = inventory.cases.map(({ node_id: nodeId }) => {
+    assert.equal(Boolean(manifest.cohort), suite === 'unit-system', 'Missing or unexpected reviewed cohort');
+    const cases = manifest.cohort?.filter(enrolled) ?? inventory.cases.map(({ node_id: nodeId }) => {
       assert(nodeId.startsWith(`${target}::`), 'Wrong upstream test path');
       return { nodeId, credit: suite === 'units' && nodeId.startsWith(`${target}::test_all_converters[`) ? 'metadata' as const : 'behavior' as const };
     });
     assert.equal(cases.filter(item => item.credit === 'metadata').length, info.metadata, 'Wrong pinned metadata case count');
+    const coverage = manifest.cohort && verifyCohortInventory(manifest.cohort, inventory.cases.map(row => row.node_id), cases.map(row => row.nodeId));
+    if (suite === 'unit-system') {
+      assert.deepEqual(coverage, { behavior: 187, metadata: 23, deferred: [
+        target + '::test_imperial_deprecated_log_warning',
+      ], outside: [] }, 'Wrong unit system coverage or async deferral');
+    }
     const stock = { runId, upstream: pin.commit, testSha256: testDigest, exitCode: 0, observationJsonl };
     const approved = { suite, revision, upstream: pin.commit, testSha256: testDigest, stockObservationSha256: sha256(observationJsonl),
-      cases, tolerance: manifest.tolerance, fault: manifest.faults[0] };
+      cases, cohort: manifest.cohort, catalog: manifest.catalog, tolerance: manifest.tolerance, fault: manifest.faults[0] };
     const expected = checkStock(approved, stock);
     assert.equal(expected.length, info.calls, 'Wrong pinned call count');
-    // This is the only message regex asserted by the complete pinned file.
-    // Python interpreter-specific TypeError details remain in the evidence.
-    const errorDetails = expected.filter(item => item.node_id.startsWith(`${target}::test_convert_invalid_unit[`) && 'error' in item.result)
+    // Match asserted detail. Preserve all other detail verbatim in the evidence.
+    const errorDetails = manifest.errorDetails ?? expected.filter(item => item.node_id.startsWith(`${target}::test_convert_invalid_unit[`) && 'error' in item.result)
       .map(item => ({ nodeId: item.node_id, seq: item.seq, pattern: 'is not a recognized .* unit' }));
     approveMutants(suite, manifest.faults, expected);
     const pytest = buildPytest(join(scratch, 'pytest'), stockSource, suite);
@@ -188,8 +243,9 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
     if (caughtBinding) {
       const end = caughtBinding.observations.at(-1);
       assert(end?.kind === 'end' && end.status !== 0, 'Caught binding error did not invalidate pytest');
-      assert.deepEqual(end.errors, [suite === 'scaling' ? 'invalid scaling input number' : 'unsupported template input: object'],
-        'Did not observe the caught binding error');
+      const expected = suite === 'scaling' ? 'invalid scaling input number' :
+        suite === 'unit-system' ? 'unrepresentable unit system label: object' : 'unsupported template input: object';
+      assert.deepEqual(end.errors, [expected], 'Did not observe the caught binding error');
       assert.equal(caughtBinding.exchanges.length, clean.exchanges.length, 'Caught binding error prevented running the full batch');
       assert.throws(() => verifyCleanBatch(approved, stock, caughtBinding), /binding error/i);
     }
@@ -204,7 +260,8 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
       faults.push({ fault, run, verdict });
     }
     return { suite, revision, tree: committedTree(candidate, revision), manifestSha256: sha256(manifestBytes), manifest,
-      test: target, testDigest, upstream: pin.commit, stockRuntime: { python: pin.python, pytest: '9.2.0', lockSha256: pin.lockSha256, extrasLockSha256 },
+      test: target, testDigest, upstream: pin.commit, coverage,
+      stockRuntime: { python: pin.python, pytest: '9.2.0', lockSha256: pin.lockSha256, extrasLockSha256 },
       pytest, rust: cleanImage, stock: { ...stock, observationSha256: approved.stockObservationSha256,
         capture: stockTrace ? 'external' : 'local-pinned' }, clean, caughtCore, caughtBinding, faults };
   } finally {

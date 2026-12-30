@@ -1,0 +1,1314 @@
+{
+  "cohort": [
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_invalid_units",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_invalid_value",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_as_dict",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_temperature_same_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_temperature_unknown_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_temperature_to_metric",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_temperature_to_imperial",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_length_unknown_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_length_to_metric",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_length_to_imperial",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_wind_speed_unknown_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_wind_speed_to_metric",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_wind_speed_to_imperial",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_pressure_same_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_pressure_unknown_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_pressure_to_metric",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_pressure_to_imperial",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_accumulated_precipitation_same_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_accumulated_precipitation_unknown_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_accumulated_precipitation_to_metric",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_accumulated_precipitation_to_imperial",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_area_same_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_area_unknown_unit",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_area_to_metric",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_area_to_imperial",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_properties",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system[metric-expected_system0]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system[us_customary-expected_system1]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[invalid_custom]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[imperial]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-ft\\xb2-m\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-in\\xb2-cm\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-mi\\xb2-km\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-yd\\xb2-m\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-ac-ha]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-km\\xb2-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[area-very_long-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[atmospheric_pressure-psi-hPa]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[atmospheric_pressure-bar-hPa]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[atmospheric_pressure-inHg-hPa]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[atmospheric_pressure-hPa-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[atmospheric_pressure-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[distance-ft-m]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[distance-in-mm]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[distance-mi-km]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[distance-yd-m]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[distance-km-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[distance-very_long-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[gas-CCF-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[gas-MCF-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[gas-ft\\xb3-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[gas-L-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[gas-m\\xb3-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[gas-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation-in-mm]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation-cm-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation-mm-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation_intensity-in/d-mm/d]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation_intensity-in/h-mm/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation_intensity-mm/d-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation_intensity-mm/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[precipitation_intensity-very_heavy-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[pressure-psi-kPa]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[pressure-bar-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[pressure-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-ft/s-km/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-in/s-mm/s]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-mph-km/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-km/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-kn-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-m/s-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-in/d-mm/d]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-in/h-mm/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-mm/d-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-mm/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[speed-very_fast-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-CCF-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-MCF-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-ft\\xb3-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-fl. oz.-mL]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-gal-L]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-m\\xb3-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-L-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-mL-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-ft\\xb3/min-m\\xb3/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-gal/d-L/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-gal/h-L/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-gal/min-L/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-m\\xb3/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-L/min-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-mL/s-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[volume_flow_rate-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-CCF-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-MCF-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-ft\\xb3-m\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-gal-L]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-m\\xb3-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-L-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[water-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-ft/s-km/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-mph-km/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-km/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-kn-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-m/s-km/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-very_fast-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[area]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[atmospheric_pressure]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[distance]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[gas]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[precipitation]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[precipitation_intensity]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[pressure]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[radon]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[speed]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[volume]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[volume_flow_rate]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[water]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[area-mm\\xb2-in\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[area-cm\\xb2-in\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[area-m\\xb2-ft\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[area-km\\xb2-mi\\xb2]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[area-ha-ac]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[area-very_area-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[atmospheric_pressure-psi-inHg]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[atmospheric_pressure-bar-inHg]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[atmospheric_pressure-hPa-inHg]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[atmospheric_pressure-inHg-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[atmospheric_pressure-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[distance-cm-in]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[distance-km-mi]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[distance-m-ft]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[distance-mm-in]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[distance-mi-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[distance-very_long-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[gas-CCF-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[gas-MCF-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[gas-m\\xb3-ft\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[gas-L-ft\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[gas-ft\\xb3-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[gas-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation-cm-in]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation-mm-in]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation-in-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation_intensity-mm/d-in/d]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation_intensity-mm/h-in/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation_intensity-in/d-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation_intensity-in/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[precipitation_intensity-very_heavy-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[pressure-bar-psi]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[pressure-psi-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[pressure-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-m/s-mph]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-km/h-mph]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-ft/s-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-kn-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-mph-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-mm/d-in/d]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-mm/h-in/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-in/d-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-in/h-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-mm/s-in/s]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[speed-very_fast-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-m\\xb3-ft\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-L-gal]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-mL-fl. oz.]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-CCF-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-MCF-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-ft\\xb3-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-fl. oz.-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-gal-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-m\\xb3/s-ft\\xb3/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-m\\xb3/min-ft\\xb3/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-m\\xb3/h-ft\\xb3/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-mL/s-gal/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-L/s-gal/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-L/min-gal/min]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-L/h-gal/h]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-ft\\xb3/min-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-gal/min-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[volume_flow_rate-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-m\\xb3-ft\\xb3]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-L-gal]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-CCF-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-MCF-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-ft\\xb3-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-gal-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[water-very_much-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-m/s-mph]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-km/h-mph]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-ft/s-mph]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-kn-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-mph-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-very_fast-None]",
+      "credit": "behavior"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[atmospheric_pressure]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[distance]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[gas]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[precipitation]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[precipitation_intensity]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[pressure]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[radon]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[speed]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[volume]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[volume_flow_rate]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_converted_units[water]",
+      "credit": "metadata"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_imperial_deprecated_log_warning",
+      "credit": "deferred"
+    }
+  ],
+  "catalog": {
+    "enums": {
+      "UnitOfArea": {
+        "SQUARE_METERS": "m²",
+        "SQUARE_CENTIMETERS": "cm²",
+        "SQUARE_KILOMETERS": "km²",
+        "SQUARE_MILLIMETERS": "mm²",
+        "SQUARE_INCHES": "in²",
+        "SQUARE_FEET": "ft²",
+        "SQUARE_YARDS": "yd²",
+        "SQUARE_MILES": "mi²",
+        "ACRES": "ac",
+        "HECTARES": "ha"
+      },
+      "UnitOfLength": {
+        "MILLIMETERS": "mm",
+        "CENTIMETERS": "cm",
+        "METERS": "m",
+        "KILOMETERS": "km",
+        "INCHES": "in",
+        "FEET": "ft",
+        "YARDS": "yd",
+        "MILES": "mi",
+        "NAUTICAL_MILES": "nmi"
+      },
+      "UnitOfMass": {
+        "GRAMS": "g",
+        "KILOGRAMS": "kg",
+        "MILLIGRAMS": "mg",
+        "MICROGRAMS": "μg",
+        "OUNCES": "oz",
+        "POUNDS": "lb",
+        "STONES": "st"
+      },
+      "UnitOfPrecipitationDepth": {
+        "CENTIMETERS": "cm",
+        "INCHES": "in",
+        "MILLIMETERS": "mm"
+      },
+      "UnitOfPressure": {
+        "MILLIPASCAL": "mPa",
+        "PA": "Pa",
+        "HPA": "hPa",
+        "KPA": "kPa",
+        "BAR": "bar",
+        "CBAR": "cbar",
+        "MBAR": "mbar",
+        "MMHG": "mmHg",
+        "INHG": "inHg",
+        "INH2O": "inH₂O",
+        "PSI": "psi",
+        "ATM": "atm"
+      },
+      "UnitOfRadiationConcentration": {
+        "BECQUEREL_PER_CUBIC_METER": "Bq/m³",
+        "PICOCURIES_PER_LITER": "pCi/L"
+      },
+      "UnitOfSpeed": {
+        "BEAUFORT": "Beaufort",
+        "FEET_PER_SECOND": "ft/s",
+        "INCHES_PER_SECOND": "in/s",
+        "METERS_PER_MINUTE": "m/min",
+        "METERS_PER_SECOND": "m/s",
+        "KILOMETERS_PER_HOUR": "km/h",
+        "KNOTS": "kn",
+        "MILES_PER_HOUR": "mph",
+        "MILLIMETERS_PER_SECOND": "mm/s"
+      },
+      "UnitOfTemperature": {
+        "CELSIUS": "°C",
+        "FAHRENHEIT": "°F",
+        "KELVIN": "K"
+      },
+      "UnitOfVolume": {
+        "CUBIC_FEET": "ft³",
+        "CENTUM_CUBIC_FEET": "CCF",
+        "MILLE_CUBIC_FEET": "MCF",
+        "CUBIC_METERS": "m³",
+        "LITERS": "L",
+        "MILLILITERS": "mL",
+        "GALLONS": "gal",
+        "FLUID_OUNCES": "fl. oz."
+      },
+      "UnitOfVolumeFlowRate": {
+        "CUBIC_METERS_PER_HOUR": "m³/h",
+        "CUBIC_METERS_PER_MINUTE": "m³/min",
+        "CUBIC_METERS_PER_SECOND": "m³/s",
+        "CUBIC_FEET_PER_MINUTE": "ft³/min",
+        "LITERS_PER_HOUR": "L/h",
+        "LITERS_PER_MINUTE": "L/min",
+        "LITERS_PER_SECOND": "L/s",
+        "GALLONS_PER_HOUR": "gal/h",
+        "GALLONS_PER_MINUTE": "gal/min",
+        "GALLONS_PER_DAY": "gal/d",
+        "MILLILITERS_PER_SECOND": "mL/s"
+      },
+      "UnitOfVolumetricFlux": {
+        "INCHES_PER_DAY": "in/d",
+        "INCHES_PER_HOUR": "in/h",
+        "MILLIMETERS_PER_DAY": "mm/d",
+        "MILLIMETERS_PER_HOUR": "mm/h"
+      }
+    },
+    "sensor_units": {
+      "area": [
+        "ac",
+        "cm²",
+        "ft²",
+        "ha",
+        "in²",
+        "km²",
+        "mi²",
+        "mm²",
+        "m²",
+        "yd²"
+      ],
+      "atmospheric_pressure": [
+        "Pa",
+        "atm",
+        "bar",
+        "cbar",
+        "hPa",
+        "inHg",
+        "inH₂O",
+        "kPa",
+        "mPa",
+        "mbar",
+        "mmHg",
+        "psi"
+      ],
+      "distance": [
+        "cm",
+        "ft",
+        "in",
+        "km",
+        "m",
+        "mi",
+        "mm",
+        "nmi",
+        "yd"
+      ],
+      "gas": [
+        "CCF",
+        "L",
+        "MCF",
+        "ft³",
+        "m³"
+      ],
+      "precipitation": [
+        "cm",
+        "in",
+        "mm"
+      ],
+      "precipitation_intensity": [
+        "in/d",
+        "in/h",
+        "mm/d",
+        "mm/h"
+      ],
+      "pressure": [
+        "Pa",
+        "atm",
+        "bar",
+        "cbar",
+        "hPa",
+        "inHg",
+        "inH₂O",
+        "kPa",
+        "mPa",
+        "mbar",
+        "mmHg",
+        "psi"
+      ],
+      "radon": [
+        "Bq/m³",
+        "pCi/L"
+      ],
+      "speed": [
+        "Beaufort",
+        "ft/s",
+        "in/d",
+        "in/h",
+        "in/s",
+        "km/h",
+        "kn",
+        "m/min",
+        "m/s",
+        "mm/d",
+        "mm/h",
+        "mm/s",
+        "mph"
+      ],
+      "volume": [
+        "CCF",
+        "L",
+        "MCF",
+        "fl. oz.",
+        "ft³",
+        "gal",
+        "mL",
+        "m³"
+      ],
+      "volume_flow_rate": [
+        "L/h",
+        "L/min",
+        "L/s",
+        "ft³/min",
+        "gal/d",
+        "gal/h",
+        "gal/min",
+        "mL/s",
+        "m³/h",
+        "m³/min",
+        "m³/s"
+      ],
+      "water": [
+        "CCF",
+        "L",
+        "MCF",
+        "ft³",
+        "gal",
+        "m³"
+      ],
+      "wind_speed": [
+        "Beaufort",
+        "ft/s",
+        "in/s",
+        "km/h",
+        "kn",
+        "m/min",
+        "m/s",
+        "mm/s",
+        "mph"
+      ]
+    }
+  },
+  "stockContentSha256": "8297b24fe428365283129aad81316613573301adb21b6f5704a898cfd0d19bd2",
+  "tolerance": [],
+  "faults": [
+    {
+      "kind": "metric-wind",
+      "nodeId": "tests/util/test_unit_system.py::test_get_metric_converted_unit_[wind_speed-m/s-km/h]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_system.py",
+        "line": 611
+      },
+      "changed": {
+        "ok": null
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/preferences.rs",
+        "before": "        (Metric, WindSpeed) if source != \"kn\" => \"km/h\",",
+        "after": "        (Metric, WindSpeed) if source == \"m/s\" => return None,\n        (Metric, WindSpeed) if source != \"kn\" => \"km/h\",",
+        "sourceSha256": "c9dd7259eb587865cba5d36f13a807046ca0ff01f9840f595d6a02a0a0ad62fe"
+      }
+    },
+    {
+      "kind": "us-wind",
+      "nodeId": "tests/util/test_unit_system.py::test_get_us_converted_unit[wind_speed-ft/s-mph]",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_system.py",
+        "line": 929
+      },
+      "changed": {
+        "ok": null
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/preferences.rs",
+        "before": "        (UsCustomary, WindSpeed) if source != \"kn\" => \"mph\",",
+        "after": "        (UsCustomary, WindSpeed) if source == \"ft/s\" => return None,\n        (UsCustomary, WindSpeed) if source != \"kn\" => \"mph\",",
+        "sourceSha256": "c9dd7259eb587865cba5d36f13a807046ca0ff01f9840f595d6a02a0a0ad62fe"
+      }
+    },
+    {
+      "kind": "membership",
+      "nodeId": "tests/util/test_unit_system.py::test_metric_converted_units[area]",
+      "seq": 0,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_system.py",
+        "line": 710
+      },
+      "changed": {
+        "ok": "ac"
+      },
+      "membershipInput": {
+        "system": "metric",
+        "device_class": "area",
+        "original_unit": "ha"
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/preferences.rs",
+        "before": "            \"ac\" => \"ha\",",
+        "after": "            \"ac\" => \"ha\",\n            \"ha\" => \"ac\",",
+        "sourceSha256": "c9dd7259eb587865cba5d36f13a807046ca0ff01f9840f595d6a02a0a0ad62fe"
+      }
+    },
+    {
+      "kind": "lookup",
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[imperial]",
+      "seq": 1,
+      "failure": {
+        "type": "Failed",
+        "path": "tests/util/test_unit_system.py",
+        "line": 386
+      },
+      "changed": {
+        "ok": "us_customary"
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/mod.rs",
+        "before": "            ConfiguredSystemName::Imperial => Err(UnknownSystem(Some(key.to_owned()))),",
+        "after": "            ConfiguredSystemName::Imperial => Ok(Self::UsCustomary),",
+        "sourceSha256": "5b0ea0611220d04f5b52e71ffd4fd01fcc032e30a105eac303da3141c1300c9d"
+      }
+    },
+    {
+      "kind": "constructor",
+      "nodeId": "tests/util/test_unit_system.py::test_invalid_units",
+      "seq": 8,
+      "failure": {
+        "type": "Failed",
+        "path": "tests/util/test_unit_system.py",
+        "line": 145
+      },
+      "changed": {
+        "ok": {
+          "accumulated_precipitation": "mm",
+          "area": "m²",
+          "length": "m",
+          "mass": "g",
+          "pressure": "Pa",
+          "temperature": "°C",
+          "volume": "L",
+          "wind_speed": "m/s"
+        }
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/mod.rs",
+        "before": "            area: Area.validate(defaults.area)?,",
+        "after": "            area: if defaults.area == \"INVALID\" { \"m²\" } else { Area.validate(defaults.area)? },",
+        "sourceSha256": "5b0ea0611220d04f5b52e71ffd4fd01fcc032e30a105eac303da3141c1300c9d"
+      }
+    },
+    {
+      "kind": "default",
+      "nodeId": "tests/util/test_unit_system.py::test_as_dict",
+      "seq": 1,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_system.py",
+        "line": 191
+      },
+      "changed": {
+        "ok": {
+          "accumulated_precipitation": "mm",
+          "area": "m²",
+          "length": "km",
+          "mass": "kg",
+          "pressure": "Pa",
+          "temperature": "°C",
+          "volume": "L",
+          "wind_speed": "m/s"
+        }
+      },
+      "additionalTarget": {
+        "nodeId": "tests/util/test_unit_system.py::test_properties",
+        "seq": 4,
+        "failure": {
+          "type": "AssertionError",
+          "path": "tests/util/test_unit_system.py",
+          "line": 362
+        },
+        "changed": {
+          "ok": "kg"
+        },
+        "omittedAfterAssertion": [
+          5,
+          6,
+          7,
+          8
+        ]
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/mod.rs",
+        "before": "                (Metric, Mass) => \"g\",",
+        "after": "                (Metric, Mass) => \"kg\",",
+        "sourceSha256": "5b0ea0611220d04f5b52e71ffd4fd01fcc032e30a105eac303da3141c1300c9d"
+      }
+    },
+    {
+      "kind": "reading",
+      "nodeId": "tests/util/test_unit_system.py::test_area_to_imperial",
+      "seq": 4,
+      "failure": {
+        "type": "AssertionError",
+        "path": "tests/util/test_unit_system.py",
+        "line": 354
+      },
+      "changed": {
+        "ok": 269.0
+      },
+      "mutation": {
+        "path": "crates/ha-core/src/unit_system/mod.rs",
+        "before": "                let value = RawReadingToken::parse_numeric(token)?;",
+        "after": "                let value = RawReadingToken::parse_numeric(token)?;\n                if field == DefaultUnit::Area && from == \"m²\" && token == \"25\"\n                    && matches!(self.0, Defaults::Builtin(SystemKind::UsCustomary))\n                {\n                    return Ok(RawHouseholdReading::Number(RawConvertedReading::Number(\n                        ConvertedReading::Float(269.0),\n                    )));\n                }",
+        "sourceSha256": "5b0ea0611220d04f5b52e71ffd4fd01fcc032e30a105eac303da3141c1300c9d"
+      }
+    }
+  ],
+  "errorDetails": [
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_temperature_unknown_unit",
+      "seq": 1,
+      "pattern": "is not a recognized .* unit"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_length_unknown_unit",
+      "seq": 1,
+      "pattern": "is not a recognized .* unit"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_wind_speed_unknown_unit",
+      "seq": 1,
+      "pattern": "is not a recognized .* unit"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_pressure_unknown_unit",
+      "seq": 1,
+      "pattern": "is not a recognized .* unit"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_accumulated_precipitation_unknown_unit",
+      "seq": 1,
+      "pattern": "is not a recognized .* unit"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_area_unknown_unit",
+      "seq": 1,
+      "pattern": "is not a recognized .* unit"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[None]",
+      "seq": 1,
+      "pattern": "`None` is not a valid unit system key"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[]",
+      "seq": 1,
+      "pattern": "`` is not a valid unit system key"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[invalid_custom]",
+      "seq": 1,
+      "pattern": "`invalid_custom` is not a valid unit system key"
+    },
+    {
+      "nodeId": "tests/util/test_unit_system.py::test_get_unit_system_invalid[imperial]",
+      "seq": 1,
+      "pattern": "`imperial` is not a valid unit system key"
+    }
+  ]
+}

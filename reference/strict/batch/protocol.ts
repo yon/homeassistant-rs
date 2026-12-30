@@ -1,8 +1,9 @@
 import { strict as assert } from 'node:assert';
 import type { Call, Observation, Reply, Result } from './evidence';
 import { finiteWireNumber, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
-import type { Suite } from './suites';
+import { type Suite, suiteInfo } from './suites';
 import { templateArguments, templateSuccess } from './template-wire';
+import { unitSystemArgs, unitSystemResult } from './unit-system-wire';
 
 export type RecordValue = Record<string, unknown>;
 export const phases = ['setup', 'call', 'teardown'] as const;
@@ -73,6 +74,10 @@ function invocation(value: RecordValue, checkedUnitInput: boolean, suite: Suite)
     scalingArguments(value.op, args);
     return;
   }
+  if (suite === 'unit-system') {
+    unitSystemArgs(value.op, args);
+    return;
+  }
   assert(operations.some(op => op === value.op), 'Unknown operation for unit batch');
   shape(args, value.op === 'units.ratio' ? 'converter from to' : 'converter from to value', 'arguments');
   assert(text(args.converter), 'Invalid converter');
@@ -83,11 +88,13 @@ function invocation(value: RecordValue, checkedUnitInput: boolean, suite: Suite)
   }
 }
 
-export function result(value: unknown, catalog = false, suite: Suite = 'units'): Result {
+export function result(value: unknown, catalog = false, suite: Suite = 'units', op?: unknown): Result {
   const parsed = object(value, 'result');
   if (Object.hasOwn(parsed, 'ok')) {
     shape(parsed, 'ok', 'result');
-    if (catalog) {
+    if (suite === 'unit-system') {
+      unitSystemResult(parsed, catalog ? 'unit_system.catalog' : op);
+    } else if (catalog) {
       const contents = object(parsed.ok, 'catalog');
       shape(contents, 'converters enums', 'catalog');
       const enums = object(contents.enums, 'enums');
@@ -115,6 +122,7 @@ export function result(value: unknown, catalog = false, suite: Suite = 'units'):
     const error = object(parsed.error, 'error result');
     shape(error, 'code detail', 'error result');
     assert(text(error.code) && typeof error.detail === 'string', 'Invalid typed error');
+    if (suite === 'unit-system') unitSystemResult(parsed, op);
     return { error: { code: error.code, detail: error.detail } };
   }
   return { ok: parsed.ok };
@@ -134,8 +142,8 @@ export function checkUnitMessage(message: unknown, runId: string): Call | Observ
   return checkMessage(message, runId, true);
 }
 
-function parseUniqueJson(source: string): unknown {
-  const value = parseExactJson(source);
+function parseUniqueJson(source: string, integers: 'wire' | 'lossless' = 'wire'): unknown {
+  const value = parseExactJson(source, integers);
   // Syntax is already checked. In valid JSON, only an object key is followed
   // by a colon. Consume whole strings so punctuation inside them is ignored.
   const objects: Set<string>[] = [];
@@ -154,7 +162,11 @@ function parseUniqueJson(source: string): unknown {
 }
 
 export function readBatchMessage(line: string, runId: string, suite: Suite): Call | Observation | Reply {
-  return suite === 'units' ? readUnitMessage(line, runId) : checkMessage(parseUniqueJson(line), runId, false, suite);
+  if (suite === 'units') return readUnitMessage(line, runId);
+  // The household shape permits wide integers only in readings. Replies
+  // without an op are checked again against their paired request.
+  const integers = suite === 'unit-system' ? 'lossless' : 'wire';
+  return checkMessage(parseUniqueJson(line, integers), runId, false, suite);
 }
 
 export function checkBatchMessage(message: unknown, runId: string, suite: Suite): Call | Observation | Reply {
@@ -170,21 +182,21 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
     case 'trace': {
       const isTrace = value.kind === 'trace';
       shape(value, `v run_id kind case_id node_id seq phase op args${isTrace ? ' result' : ''}`, 'invocation');
-      if (!isTrace && value.op === 'units.catalog') {
-        assert(suite === 'units', `Unexpected catalog request for ${suite} batch`);
+      if (!isTrace && (value.op === 'units.catalog' || value.op === 'unit_system.catalog')) {
+        assert(suiteInfo(suite).catalog === value.op, `Unexpected catalog request for ${suite} batch`);
         assert(value.case_id === null && value.node_id === null && value.seq === 0 && value.phase === 'collection',
           'Invalid catalog request');
         assert.deepEqual(value.args, {}, 'Invalid catalog arguments');
       } else {
         invocation(value, checkedUnitInput, suite);
-        if (isTrace) result(value.result, false, suite);
+        if (isTrace) result(value.result, false, suite, value.op);
       }
       break;
     }
     case 'reply':
       shape(value, 'v run_id kind case_id seq result', 'reply');
       assert(value.case_id === null || text(value.case_id), 'Invalid reply case identity');
-      assert(suite === 'units' || value.case_id !== null, `Unexpected catalog reply for ${suite} batch`);
+      assert(suiteInfo(suite).catalog !== null || value.case_id !== null, `Unexpected catalog reply for ${suite} batch`);
       assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq >= 0, 'Invalid reply sequence');
       result(value.result, value.case_id === null, suite);
       break;
@@ -230,7 +242,8 @@ export function matchingReply(call: Call, reply: Reply) {
 
 export function rustRequest(call: Call, requestId: string): string {
   const { op, args } = call;
-  return stringifyExactJson({ request_id: requestId, op, args }, op === 'template.validate' ? undefined : new Set([args]));
+  const wideFields = op.startsWith('units.') || op === 'unit_system.reading' ? new Map([[args, 'value' as const]]) : undefined;
+  return stringifyExactJson({ request_id: requestId, op, args }, wideFields);
 }
 
 export function bindRustReply(line: string, requestId: string, call: Call): string {
@@ -242,6 +255,10 @@ export function bindRustReply(line: string, requestId: string, call: Call): stri
   const rawResult = line.slice(header[0].length, -1);
   if (call.op === 'template.validate') result(parseUniqueJson(rawResult), false, 'template');
   else if (call.op.startsWith('scaling.')) result(parseUniqueJson(rawResult), false, 'scaling');
+  else if (call.op.startsWith('unit_system.')) {
+    const integers = call.op === 'unit_system.reading' ? 'lossless' : 'wire';
+    result(parseUniqueJson(rawResult, integers), call.op === 'unit_system.catalog', 'unit-system', call.op);
+  }
   else result(parseExactJson(rawResult), call.op === 'units.catalog');
   const { v, run_id, case_id, seq } = call;
   return `${JSON.stringify({ v, run_id, kind: 'reply', case_id, seq }).slice(0, -1)},"result":${rawResult}}`;

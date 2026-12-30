@@ -51,7 +51,7 @@ function rawNumber(token: string): unknown {
   return Reflect.apply(raw, JSON, [token]);
 }
 
-export function stringifyExactJson(value: unknown, wideInputs?: ReadonlySet<unknown>): string {
+export function stringifyExactJson(value: unknown, wideFields?: ReadonlyMap<unknown, 'value' | 'ok'>): string {
   return JSON.stringify(value, function (this: unknown, key, field: unknown) {
     if (field instanceof ExactFloat) return rawNumber(`${field.value}.0`);
     if (Object.is(field, -0)) return rawNumber('-0.0');
@@ -61,7 +61,7 @@ export function stringifyExactJson(value: unknown, wideInputs?: ReadonlySet<unkn
       if (integer.test(token)) return rawNumber(`${token}.0`);
     }
     if (typeof field !== 'bigint') return field;
-    assert(wireInteger(field) || (key === 'value' && wideInputs?.has(this)), 'Unsupported JSON integer outside the Rust integer range');
+    assert(wireInteger(field) || wideFields?.get(this) === key, 'Unsupported JSON integer outside the Rust integer range');
     return rawNumber(field.toString());
   });
 }

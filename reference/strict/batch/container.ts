@@ -33,6 +33,9 @@ def attempt(*args, **kwargs):
     if driver.node == "tests/util/test_scaling.py":
         validate = sys.modules["homeassistant.util.percentage"].states_in_range
         value, expected = (object(), 0), "invalid scaling input number"
+    elif driver.node == "tests/util/test_unit_system.py":
+        validate = sys.modules["homeassistant.util.unit_system"].get_unit_system
+        value, expected = object(), "unrepresentable unit system label: object"
     else:
         validators = sys.modules["homeassistant.components.template.validators"]
         validate = validators.string(SimpleNamespace(entity_id="test.test"), "state")
