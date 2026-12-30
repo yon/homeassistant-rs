@@ -5,13 +5,18 @@
 use ha_core::unit_system::ConfiguredSystemName;
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize, Serializer};
 use serde_yaml::Value;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::error::{ConfigError, ConfigResult};
 use crate::loader::load_yaml;
 
-/// Deserialize f64 that might be stored as a string (e.g., "41.123" instead of 41.123)
-fn string_or_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
+fn truncated_in_range(number: f64, range: Range<f64>) -> Option<f64> {
+    let integer = number.trunc();
+    range.contains(&integer).then_some(integer)
+}
+
+fn deserialize_coordinate<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -23,20 +28,26 @@ where
             .trim()
             .parse::<f64>()
             .map_err(|_| D::Error::custom("invalid number string")),
+        Value::Bool(flag) => Ok(f64::from(u8::from(flag))),
         Value::Null => Ok(0.0),
-        _ => Err(D::Error::custom("expected number or string")),
+        _ => Err(D::Error::custom("expected a number, string, or boolean")),
     }
 }
 
-/// Deserialize i32 that might be stored as a string
-fn string_or_i32<'de, D>(deserializer: D) -> Result<i32, D::Error>
+fn deserialize_elevation<'de, D>(deserializer: D) -> Result<i32, D::Error>
 where
     D: Deserializer<'de>,
 {
     use serde::de::Error;
     let value = Value::deserialize(deserializer)?;
     match value {
-        Value::Number(n) if n.is_f64() => Ok(0), // Preserve legacy fractional elevation behavior.
+        Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .and_then(|number| {
+                truncated_in_range(number, f64::from(i32::MIN)..f64::from(i32::MAX) + 1.0)
+            })
+            .map(|integer| integer as i32)
+            .ok_or_else(|| D::Error::custom("expected a finite number in the signed 32-bit range")),
         Value::Number(n) => n
             .as_i64()
             .and_then(|integer| i32::try_from(integer).ok())
@@ -45,8 +56,9 @@ where
             .trim()
             .parse::<i32>()
             .map_err(|_| D::Error::custom("invalid integer string")),
+        Value::Bool(flag) => Ok(i32::from(flag)),
         Value::Null => Ok(0),
-        _ => Err(D::Error::custom("expected integer or string")),
+        _ => Err(D::Error::custom("expected a number, string, or boolean")),
     }
 }
 
@@ -54,7 +66,10 @@ fn location_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D
     match Value::deserialize(deserializer)? {
         Value::String(name) => Ok(name),
         Value::Number(number) => Ok(number.to_string()),
-        _ => Err(serde::de::Error::custom("expected a name or number")),
+        Value::Bool(true) => Ok("True".to_owned()),
+        Value::Bool(false) => Ok("False".to_owned()),
+        Value::Null => Ok("None".to_owned()),
+        _ => Err(serde::de::Error::custom("expected a scalar name")),
     }
 }
 
@@ -66,15 +81,11 @@ struct Radius(#[serde(deserialize_with = "deserialize_radius")] u64);
 
 fn deserialize_radius<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     let radius = match Value::deserialize(deserializer)? {
-        Value::Number(n) if n.is_f64() => n.as_f64().and_then(|number| {
-            // A float rounds u64::MAX up to 2^64, so the upper bound is exclusive.
-            let integer = number.trunc();
-            if (0.0..18_446_744_073_709_551_616.0).contains(&integer) {
-                Some(integer as u64)
-            } else {
-                None
-            }
-        }),
+        // A float rounds u64::MAX up to 2^64, so the upper bound is exclusive.
+        Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .and_then(|number| truncated_in_range(number, 0.0..18_446_744_073_709_551_616.0))
+            .map(|integer| integer as u64),
         Value::Number(n) => n.as_u64(),
         Value::String(text) => {
             let text = text.trim();
@@ -185,15 +196,15 @@ pub struct CoreConfig {
     pub name: String,
 
     /// Latitude of the location
-    #[serde(default, deserialize_with = "string_or_f64")]
+    #[serde(default, deserialize_with = "deserialize_coordinate")]
     pub latitude: f64,
 
     /// Longitude of the location
-    #[serde(default, deserialize_with = "string_or_f64")]
+    #[serde(default, deserialize_with = "deserialize_coordinate")]
     pub longitude: f64,
 
     /// Elevation in meters
-    #[serde(default, deserialize_with = "string_or_i32")]
+    #[serde(default, deserialize_with = "deserialize_elevation")]
     pub elevation: i32,
 
     /// Unit system name or custom units
@@ -891,6 +902,88 @@ homeassistant:
             config.allowlist_external_urls,
             ["https://example.net/b", "https://example.org/a"]
         );
+    }
+
+    #[test]
+    fn null_location_name_is_retained_as_stock_text() {
+        assert_eq!(decode_core_setting("name: null").unwrap().name, "None");
+    }
+
+    #[test]
+    fn boolean_location_names_use_stock_spelling_and_leave_quoted_text_alone() {
+        for (setting, expected) in [
+            ("name: true", "True"),
+            ("name: false", "False"),
+            ("name: \" false \"", " false "),
+        ] {
+            let config = decode_core_setting(setting).unwrap();
+            assert_eq!(config.name, expected, "{setting}");
+        }
+    }
+
+    #[test]
+    fn location_name_does_not_stringify_yaml_collections() {
+        for setting in ["name: [101, 102]", "name: {unit: 101}"] {
+            assert!(decode_core_setting(setting).is_err(), "{setting}");
+        }
+    }
+
+    #[test]
+    fn boolean_coordinates_keep_their_stock_numeric_values() {
+        for (setting, expected) in [
+            ("longitude: true", (0.0, 1.0)),
+            ("longitude: false", (0.0, 0.0)),
+            ("latitude: true", (1.0, 0.0)),
+            ("latitude: false", (0.0, 0.0)),
+        ] {
+            let config = decode_core_setting(setting).unwrap();
+            assert_eq!((config.latitude, config.longitude), expected, "{setting}");
+        }
+    }
+
+    #[test]
+    fn boolean_elevation_coerces_to_zero_or_one() {
+        for (setting, expected) in [("elevation: true", 1), ("elevation: false", 0)] {
+            assert_eq!(
+                decode_core_setting(setting).unwrap().elevation,
+                expected,
+                "{setting}"
+            );
+        }
+    }
+
+    #[test]
+    fn fractional_elevation_truncates_toward_zero_before_checking_the_signed_limit() {
+        let wrong: Vec<_> = [
+            ("120.9", 120),
+            ("-120.9", -120),
+            ("-0.25", 0),
+            ("2147483647.75", i32::MAX),
+            ("-2147483648.75", i32::MIN),
+        ]
+        .into_iter()
+        .filter(|(input, expected)| {
+            !matches!(decode_core_setting(&format!("elevation: {input}")), Ok(config) if config.elevation == *expected)
+        })
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "elevation did not truncate toward zero: {wrong:?}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_and_out_of_range_fractional_elevation_cannot_become_zero_or_wrap() {
+        let wrong: Vec<_> = [".nan", ".inf", "-.inf", "2147483648.75", "-2147483649.75"]
+            .into_iter()
+            .filter(|input| {
+                !matches!(
+                    decode_core_setting(&format!("elevation: {input}")),
+                    Err(ConfigError::InvalidValue { .. })
+                )
+            })
+            .collect();
+        assert!(wrong.is_empty(), "invalid elevation decoded: {wrong:?}");
     }
 
     #[test]
