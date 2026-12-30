@@ -20,6 +20,7 @@ where
     match value {
         Value::Number(n) => n.as_f64().ok_or_else(|| D::Error::custom("invalid number")),
         Value::String(s) => s
+            .trim()
             .parse::<f64>()
             .map_err(|_| D::Error::custom("invalid number string")),
         Value::Null => Ok(0.0),
@@ -35,12 +36,101 @@ where
     use serde::de::Error;
     let value = Value::deserialize(deserializer)?;
     match value {
-        Value::Number(n) => Ok(n.as_i64().unwrap_or(0) as i32),
+        Value::Number(n) if n.is_f64() => Ok(0), // Preserve legacy fractional elevation behavior.
+        Value::Number(n) => n
+            .as_i64()
+            .and_then(|integer| i32::try_from(integer).ok())
+            .ok_or_else(|| D::Error::custom("integer out of range")),
         Value::String(s) => s
+            .trim()
             .parse::<i32>()
             .map_err(|_| D::Error::custom("invalid integer string")),
         Value::Null => Ok(0),
         _ => Err(D::Error::custom("expected integer or string")),
+    }
+}
+
+fn location_name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::String(name) => Ok(name),
+        Value::Number(number) => Ok(number.to_string()),
+        _ => Err(serde::de::Error::custom("expected a name or number")),
+    }
+}
+
+const EXPECTED_RADIUS: &str = "expected a nonnegative integer in the unsigned 64-bit range";
+
+#[derive(Deserialize)]
+#[serde(transparent)]
+struct Radius(#[serde(deserialize_with = "deserialize_radius")] u64);
+
+fn deserialize_radius<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let radius = match Value::deserialize(deserializer)? {
+        Value::Number(n) if n.is_f64() => n.as_f64().and_then(|number| {
+            // A float rounds u64::MAX up to 2^64, so the upper bound is exclusive.
+            let integer = number.trunc();
+            if (0.0..18_446_744_073_709_551_616.0).contains(&integer) {
+                Some(integer as u64)
+            } else {
+                None
+            }
+        }),
+        Value::Number(n) => n.as_u64(),
+        Value::String(text) => {
+            let text = text.trim();
+            text.parse()
+                .ok()
+                .or_else(|| (text.parse::<i64>().ok() == Some(0)).then_some(0))
+        }
+        Value::Bool(flag) => Some(u64::from(flag)),
+        _ => None,
+    };
+    radius.ok_or_else(|| serde::de::Error::custom(EXPECTED_RADIUS))
+}
+
+fn string_or_list<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    fn string<E: serde::de::Error>(value: Value) -> Result<String, E> {
+        match value {
+            Value::String(text) => Ok(text),
+            _ => Err(E::custom("expected a string")),
+        }
+    }
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(Vec::new()),
+        Value::Sequence(values) => values.into_iter().map(string).collect(),
+        value => string(value).map(|text| vec![text]),
+    }
+}
+
+fn allowlist_urls<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    string_or_list(deserializer)?
+        .into_iter()
+        .map(|value| {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(serde::de::Error::custom("expected a nonempty URL"));
+            }
+            Ok(trimmed.to_owned())
+        })
+        .collect()
+}
+
+fn auth_providers<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Value>, D::Error> {
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(Vec::new()),
+        Value::Sequence(providers) => Ok(providers),
+        // Only the stock built-in provider has a verified singleton contract here.
+        // Existing sequences remain opaque and this does not activate providers.
+        Value::Mapping(provider)
+            if matches!(provider.get("type"), Some(Value::String(kind)) if kind == "homeassistant")
+                && !provider.contains_key("id")
+                && matches!(provider.get("name"), None | Some(Value::String(_))) =>
+        {
+            Ok(vec![Value::Mapping(provider)])
+        }
+        _ => Err(serde::de::Error::custom(
+            "expected a provider list or a built-in provider mapping",
+        )),
     }
 }
 
@@ -91,7 +181,7 @@ impl UnitSystem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CoreConfig {
     /// Name of the location (e.g., "Home")
-    #[serde(default = "default_name")]
+    #[serde(default = "default_name", deserialize_with = "location_name")]
     pub name: String,
 
     /// Latitude of the location
@@ -127,8 +217,8 @@ pub struct CoreConfig {
     pub language: String,
 
     /// Radius around home zone in meters
-    #[serde(default = "default_radius")]
-    pub radius: i32,
+    #[serde(default = "default_radius", deserialize_with = "deserialize_radius")]
+    pub radius: u64,
 
     /// External URL for accessing HA
     #[serde(default)]
@@ -139,15 +229,15 @@ pub struct CoreConfig {
     pub internal_url: Option<String>,
 
     /// Allowlist of external directories
-    #[serde(default)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub allowlist_external_dirs: Vec<String>,
 
     /// Allowlist of external URLs
-    #[serde(default)]
+    #[serde(default, deserialize_with = "allowlist_urls")]
     pub allowlist_external_urls: Vec<String>,
 
     /// Auth providers configuration
-    #[serde(default)]
+    #[serde(default, deserialize_with = "auth_providers")]
     pub auth_providers: Vec<Value>,
 }
 
@@ -225,7 +315,7 @@ fn default_language() -> String {
     "en".to_string()
 }
 
-fn default_radius() -> i32 {
+fn default_radius() -> u64 {
     100
 }
 
@@ -310,7 +400,7 @@ impl CoreConfig {
         let mut section = section.clone();
 
         let unit_system = take_setting(&mut section, "unit_system", EXPECTED_UNIT_SYSTEM)?;
-        let radius = take_setting(&mut section, "radius", "expected an integer")?;
+        let radius = take_setting::<Radius>(&mut section, "radius", EXPECTED_RADIUS)?;
 
         let mut config: Self =
             serde_yaml::from_value(section).map_err(|_| ConfigError::InvalidValue {
@@ -320,7 +410,7 @@ impl CoreConfig {
         if let Some(unit_system) = unit_system {
             config.unit_system = unit_system;
         }
-        if let Some(radius) = radius {
+        if let Some(Radius(radius)) = radius {
             config.radius = radius;
         }
 
@@ -521,6 +611,285 @@ homeassistant:
                 "mass": "lb", "pressure": "psi", "temperature": "°F",
                 "volume": "gal", "wind_speed": "mph"
             })
+        );
+    }
+
+    fn decode_core_setting(setting: &str) -> ConfigResult<CoreConfig> {
+        let yaml = serde_yaml::from_str(&format!("homeassistant:\n  {setting}\n")).unwrap();
+        CoreConfig::from_yaml(&yaml)
+    }
+
+    #[test]
+    fn radius_coerces_stock_yaml_numbers_and_decimal_strings() {
+        let wrong: Vec<_> = [
+            ("10", 10),
+            ("\"10\"", 10),
+            ("0", 0),
+            ("\"0\"", 0),
+            ("\" +10 \"", 10),
+            ("10.75", 10),
+            ("-0.25", 0),
+            ("true", 1),
+            ("2147483648", 2_147_483_648),
+            ("\"2147483648\"", 2_147_483_648),
+            ("9007199254740993", 9_007_199_254_740_993),
+            ("18446744073709551615", u64::MAX),
+            ("\"18446744073709551615\"", u64::MAX),
+        ]
+        .into_iter()
+        .filter(|(input, expected)| {
+            !matches!(decode_core_setting(&format!("radius: {input}")), Ok(config) if config.to_api_response("test", &[])["radius"].as_u64() == Some(*expected))
+        })
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "radius did not preserve these configured values: {wrong:?}"
+        );
+    }
+
+    #[test]
+    fn radius_rejects_negative_malformed_and_out_of_range_values_at_the_field() {
+        let wrong: Vec<_> = [
+            "-10",
+            "\"-10\"",
+            "null",
+            "\"10.75\"",
+            ".inf",
+            "\"18446744073709551616\"",
+            "18446744073709551616.0",
+        ]
+        .into_iter()
+        .filter(|input| {
+            !matches!(
+                decode_core_setting(&format!("radius: {input}")),
+                Err(ConfigError::InvalidValue { key, reason })
+                    if key == "homeassistant.radius" && reason.contains("integer")
+            )
+        })
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "radius did not reject these at the field: {wrong:?}"
+        );
+    }
+
+    #[test]
+    fn bare_yaml_radius_above_u64_cannot_wrap_into_a_valid_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("configuration.yaml"),
+            "homeassistant:\n  radius: 18446744073709551616\n",
+        )
+        .unwrap();
+        match CoreConfig::load(dir.path()) {
+            Err(ConfigError::ParseYaml { .. }) => (),
+            Err(ConfigError::InvalidValue { key, .. }) if key == "homeassistant.radius" => (),
+            _ => panic!("a bare integer above u64 must fail before it becomes a radius"),
+        }
+    }
+
+    #[test]
+    fn radius_reads_secret_and_environment_values_in_an_included_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("configuration.yaml"),
+            "homeassistant: !include home.yaml\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("secrets.yaml"), "meters: \"10\"\n").unwrap();
+        let key = format!("HA_CONFIG_TEST_RADIUS_{}", std::process::id());
+        let rejected: Vec<_> = [
+            ("!secret meters".to_owned(), 10),
+            (format!("!env_var {key} 20"), 20),
+        ]
+        .into_iter()
+        .filter(|(value, expected)| {
+            std::fs::write(root.join("home.yaml"), format!("radius: {value}\n")).unwrap();
+            !matches!(CoreConfig::load(root), Ok(config) if config.radius == *expected)
+        })
+        .collect();
+        assert!(
+            rejected.is_empty(),
+            "valid resolved radius rejected: {rejected:?}"
+        );
+    }
+
+    #[test]
+    fn radius_rejects_unresolved_yaml_tags_in_included_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("configuration.yaml"),
+            "homeassistant: !include home.yaml\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("home.yaml"), "radius: !unknown 10\n").unwrap();
+        assert!(matches!(
+            CoreConfig::load(root),
+            Err(ConfigError::InvalidValue { key, .. }) if key == "homeassistant.radius"
+        ));
+    }
+
+    #[test]
+    fn quoted_coordinates_accept_surrounding_whitespace() {
+        let latitude = decode_core_setting("latitude: \" -23.45 \"").map(|config| config.latitude);
+        let longitude =
+            decode_core_setting("longitude: \" 123.45 \"").map(|config| config.longitude);
+        assert!(
+            matches!(latitude, Ok(-23.45)) && matches!(longitude, Ok(123.45)),
+            "latitude: {latitude:?}, longitude: {longitude:?}"
+        );
+    }
+
+    #[test]
+    fn quoted_elevation_accepts_surrounding_whitespace() {
+        let config = decode_core_setting("elevation: \" -11 \"").unwrap();
+        assert_eq!(config.elevation, -11);
+    }
+
+    #[test]
+    fn elevation_rejects_values_that_would_wrap_to_a_different_height() {
+        let wrong: Vec<_> = ["2147483648", "-2147483649", "18446744073709551615"]
+            .into_iter()
+            .filter(|input| decode_core_setting(&format!("elevation: {input}")).is_ok())
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "out of range elevations accepted: {wrong:?}"
+        );
+    }
+
+    #[test]
+    fn numeric_location_name_is_retained_as_text_without_rewriting_quoted_names() {
+        let quoted = decode_core_setting("name: \" 0101 \"").unwrap();
+        assert_eq!(quoted.name, " 0101 ");
+        let numeric = decode_core_setting("name: 101").unwrap();
+        assert_eq!(numeric.name, "101");
+    }
+
+    #[test]
+    fn single_external_directory_is_retained_as_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("public export");
+        std::fs::create_dir(&path).unwrap();
+        let value = serde_json::to_string(path.to_str().unwrap()).unwrap();
+        let config = decode_core_setting(&format!("allowlist_external_dirs: {value}")).unwrap();
+        assert_eq!(config.allowlist_external_dirs, [path.to_str().unwrap()]);
+    }
+
+    #[test]
+    fn scalar_and_list_external_urls_trim_the_same_entry() {
+        let wrong: Vec<_> = [
+            "allowlist_external_urls: \" https://example.com/export \"",
+            "allowlist_external_urls: [\" https://example.com/export \"]",
+        ]
+        .into_iter()
+        .filter(|setting| {
+            !matches!(decode_core_setting(setting), Ok(config)
+                if config.allowlist_external_urls == ["https://example.com/export"])
+        })
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "URL should be one trimmed entry: {wrong:?}"
+        );
+    }
+
+    #[test]
+    fn whitespace_only_external_urls_are_invalid_in_both_forms() {
+        let wrong: Vec<_> = [
+            "allowlist_external_urls: \"   \"",
+            "allowlist_external_urls: [https://example.com/export, \"   \"]",
+        ]
+        .into_iter()
+        .filter(|setting| decode_core_setting(setting).is_ok())
+        .collect();
+        assert!(
+            wrong.is_empty(),
+            "blank allowlist entry was accepted: {wrong:?}"
+        );
+    }
+
+    #[test]
+    fn included_builtin_auth_provider_mapping_is_retained_as_one_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("configuration.yaml"),
+            "homeassistant:\n  auth_providers: !include auth.yaml\n",
+        )
+        .unwrap();
+        let provider = "type: homeassistant\nname: \" House login \"\n";
+        std::fs::write(root.join("auth.yaml"), provider).unwrap();
+        let config = CoreConfig::load(root).unwrap();
+        assert_eq!(
+            config.auth_providers,
+            [serde_yaml::from_str::<Value>(provider).unwrap()]
+        );
+    }
+
+    #[test]
+    fn auth_normalization_does_not_promote_invalid_single_entries_or_substituted_text() {
+        for invalid in [
+            "homeassistant",
+            "{name: Missing type}",
+            "{type: 123}",
+            "{type: insecure_example}",
+            "{type: homeassistant, name: 123}",
+            "{type: homeassistant, id: disallowed}",
+        ] {
+            assert!(
+                decode_core_setting(&format!("auth_providers: {invalid}")).is_err(),
+                "invalid auth entry accepted: {invalid}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join("configuration.yaml"),
+            "homeassistant:\n  auth_providers: !secret provider_text\n",
+        )
+        .unwrap();
+        let marker = "SYNTHETIC_PRIVATE_AUTH_NAME";
+        std::fs::write(
+            root.join("secrets.yaml"),
+            format!("provider_text: '{{type: homeassistant, name: {marker}}}'\n"),
+        )
+        .unwrap();
+        let Err(error) = CoreConfig::load(root) else {
+            panic!("secret text was interpreted as a provider mapping");
+        };
+        assert!(!error.to_string().contains(marker));
+        assert!(!format!("{error:?}").contains(marker));
+        assert!(std::error::Error::source(&error).is_none());
+    }
+
+    #[test]
+    fn omitted_null_and_list_forms_keep_their_existing_shapes() {
+        let config = decode_core_setting("name: Test").unwrap();
+        assert_eq!(config.radius, 100);
+        assert!(config.allowlist_external_dirs.is_empty());
+        assert!(config.allowlist_external_urls.is_empty());
+        assert!(config.auth_providers.is_empty());
+
+        let section = serde_yaml::from_str(
+            "homeassistant:\n  allowlist_external_dirs: null\n  allowlist_external_urls: null\n  auth_providers: null\n",
+        )
+        .unwrap();
+        let config = CoreConfig::from_yaml(&section).unwrap();
+        assert!(config.allowlist_external_dirs.is_empty());
+        assert!(config.allowlist_external_urls.is_empty());
+        assert!(config.auth_providers.is_empty());
+
+        let config = decode_core_setting(
+            "allowlist_external_urls: [https://example.net/b, https://example.org/a]",
+        )
+        .unwrap();
+        assert_eq!(
+            config.allowlist_external_urls,
+            ["https://example.net/b", "https://example.org/a"]
         );
     }
 

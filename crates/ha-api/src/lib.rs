@@ -114,7 +114,7 @@ struct ConfigResponse {
     latitude: f64,
     location_name: String,
     longitude: f64,
-    radius: i32,
+    radius: u64,
     recovery_mode: bool,
     safe_mode: bool,
     state: &'static str,
@@ -991,6 +991,35 @@ mod tests {
             .unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rest_config_retains_latitude_with_a_quoted_wide_radius() {
+        let config_dir = tempfile::tempdir().unwrap();
+        let yaml = ha_config::load_yaml_string(
+            config_dir.path(),
+            "homeassistant:\n  radius: \"18446744073709551615\"\n  latitude: -23.45\n",
+            "configuration.yaml",
+        )
+        .unwrap();
+        let mut state = create_test_state();
+        state.config = Arc::new(CoreConfig::from_yaml(&yaml).unwrap());
+        let response = create_router(state)
+            .oneshot(
+                Request::builder()
+                    .uri("/api/config")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["radius"].as_u64(), Some(u64::MAX));
+        assert_eq!(json["latitude"], -23.45);
     }
 
     #[tokio::test]
