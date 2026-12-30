@@ -1,0 +1,15 @@
+[
+  ["area",[["ac",true,false],["cm²",false,true],["ft²",true,false],["ha",false,true],["in²",true,false],["km²",false,true],["mi²",true,false],["mm²",false,true],["m²",false,true],["yd²",true,false]],[false,false]],
+  ["atmospheric_pressure",[["Pa",true,true],["atm",true,true],["bar",true,true],["cbar",true,true],["hPa",false,true],["inHg",true,false],["inH₂O",true,true],["kPa",true,true],["mPa",true,true],["mbar",true,true],["mmHg",true,true],["psi",true,true]],[false,false]],
+  ["distance",[["cm",false,true],["ft",true,false],["in",true,false],["km",false,true],["m",false,true],["mi",true,false],["mm",false,true],["nmi",true,false],["yd",true,false]],[false,false]],
+  ["gas",[["CCF",true,false],["L",false,true],["MCF",true,false],["ft³",true,false],["m³",false,true]],[false,false]],
+  ["precipitation",[["cm",false,true],["in",true,false],["mm",false,true]],[false,false]],
+  ["precipitation_intensity",[["in/d",true,false],["in/h",true,false],["mm/d",false,true],["mm/h",false,true]],[false,false]],
+  ["pressure",[["Pa",false,true],["atm",false,true],["bar",false,true],["cbar",false,true],["hPa",false,true],["inHg",true,false],["inH₂O",true,true],["kPa",false,true],["mPa",false,true],["mbar",false,true],["mmHg",false,true],["psi",true,false]],[false,false]],
+  ["radon",[["Bq/m³",false,true],["pCi/L",true,false]],[false,false]],
+  ["speed",[["Beaufort",false,false],["ft/s",true,false],["in/d",true,false],["in/h",true,false],["in/s",true,false],["km/h",false,true],["kn",false,false],["m/min",false,true],["m/s",false,true],["mm/d",false,true],["mm/h",false,true],["mm/s",false,true],["mph",true,false]],[false,false]],
+  ["volume",[["CCF",true,false],["L",false,true],["MCF",true,false],["fl. oz.",true,false],["ft³",true,false],["gal",true,false],["mL",false,true],["m³",false,true]],[false,false]],
+  ["volume_flow_rate",[["L/h",false,true],["L/min",false,true],["L/s",false,true],["ft³/min",true,false],["gal/d",true,false],["gal/h",true,false],["gal/min",true,false],["mL/s",false,true],["m³/h",false,true],["m³/min",false,true],["m³/s",false,true]],[false,false]],
+  ["water",[["CCF",true,false],["L",false,true],["MCF",true,false],["ft³",true,false],["gal",true,false],["m³",false,true]],[false,false]],
+  ["wind_speed",[["Beaufort",true,true],["ft/s",true,true],["in/s",true,true],["km/h",false,true],["kn",false,false],["m/min",true,true],["m/s",true,true],["mm/s",true,true],["mph",true,false]],[false,false]]
+]

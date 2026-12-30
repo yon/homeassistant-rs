@@ -60,29 +60,28 @@ pub struct UnitSystem {
 impl UnitSystem {
     /// Create metric unit system
     pub fn metric() -> Self {
-        Self {
-            length: "km".to_string(),
-            accumulated_precipitation: "mm".to_string(),
-            mass: "g".to_string(),
-            pressure: "Pa".to_string(),
-            temperature: "°C".to_string(),
-            volume: "L".to_string(),
-            wind_speed: "m/s".to_string(),
-            area: Some("m²".to_string()),
-        }
+        Self::builtin(ha_core::unit_system::SystemKind::Metric)
     }
 
     /// Create imperial unit system
     pub fn imperial() -> Self {
+        Self::builtin(ha_core::unit_system::SystemKind::UsCustomary)
+    }
+
+    fn builtin(kind: ha_core::unit_system::SystemKind) -> Self {
+        use ha_core::unit_system::{DefaultUnit, UnitSystem as DomainUnitSystem};
+
+        let units = DomainUnitSystem::builtin(kind);
+        let label = |field| units.default_unit(field).to_owned();
         Self {
-            length: "mi".to_string(),
-            accumulated_precipitation: "in".to_string(),
-            mass: "lb".to_string(),
-            pressure: "psi".to_string(),
-            temperature: "°F".to_string(),
-            volume: "gal".to_string(),
-            wind_speed: "mph".to_string(),
-            area: Some("ft²".to_string()),
+            length: label(DefaultUnit::Length),
+            accumulated_precipitation: label(DefaultUnit::AccumulatedPrecipitation),
+            mass: label(DefaultUnit::Mass),
+            pressure: label(DefaultUnit::Pressure),
+            temperature: label(DefaultUnit::Temperature),
+            volume: label(DefaultUnit::Volume),
+            wind_speed: label(DefaultUnit::WindSpeed),
+            area: Some(label(DefaultUnit::Area)),
         }
     }
 }
@@ -170,8 +169,9 @@ impl UnitSystemConfig {
         match self {
             UnitSystemConfig::Custom(custom) => custom.clone(),
             UnitSystemConfig::Metric => UnitSystem::metric(),
-            UnitSystemConfig::Named(name) if name == "imperial" => UnitSystem::imperial(),
-            UnitSystemConfig::Named(_) => UnitSystem::metric(),
+            UnitSystemConfig::Named(name) => UnitSystem::builtin(
+                ha_core::unit_system::SystemKind::from_config(name).unwrap_or_default(),
+            ),
         }
     }
 }
@@ -362,6 +362,21 @@ homeassistant:
         let config = CoreConfig::from_yaml(&yaml).unwrap();
         let units = config.unit_system();
         assert_eq!(units.temperature, "°F");
+    }
+
+    #[test]
+    fn canonical_us_customary_yaml_uses_us_units_in_the_config_response() {
+        let yaml = serde_yaml::from_str("homeassistant:\n  unit_system: us_customary\n").unwrap();
+        let config = CoreConfig::from_yaml(&yaml).unwrap();
+        let response = config.to_api_response("test", &[]);
+        assert_eq!(
+            response["unit_system"],
+            serde_json::json!({
+                "accumulated_precipitation": "in", "area": "ft²", "length": "mi",
+                "mass": "lb", "pressure": "psi", "temperature": "°F",
+                "volume": "gal", "wind_speed": "mph"
+            })
+        );
     }
 
     #[test]
