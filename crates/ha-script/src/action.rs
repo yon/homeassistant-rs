@@ -3,6 +3,7 @@
 //! Actions are the building blocks of scripts. Each action performs a specific
 //! task like calling a service, waiting, or evaluating conditions.
 
+use ha_automation::condition::config::deserialize_conditions;
 use ha_automation::{Condition, Trigger};
 
 pub mod config;
@@ -279,10 +280,19 @@ pub struct VariablesAction {
 
 /// Choose action (if/elseif/else)
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChooseAction {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+
+    /// Editor note
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
+    /// Whether to continue after an error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continue_on_error: Option<bool>,
 
     /// Choices (condition -> sequence pairs)
     pub choose: Vec<ChooseOption>,
@@ -298,9 +308,17 @@ pub struct ChooseAction {
 
 /// A single option in a choose action
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChooseOption {
+    /// Optional alias
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+
+    /// Editor note
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
     /// Conditions that must be true (can also be a template string)
-    #[serde(default)]
     pub conditions: ChooseConditions,
 
     /// Actions to execute if conditions match
@@ -308,16 +326,25 @@ pub struct ChooseOption {
 }
 
 /// Conditions for a choose option
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ChooseConditions {
     /// Template string shorthand
     Template(String),
     /// List of conditions
-    List(
-        #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
-        Vec<Condition>,
-    ),
+    List(Vec<Condition>),
+}
+
+impl<'de> Deserialize<'de> for ChooseConditions {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let input = serde_json::Value::deserialize(deserializer)?;
+        let conditions = deserialize_conditions(&input).map_err(serde::de::Error::custom)?;
+        // Keep scalar templates on the existing branch truth evaluation path.
+        Ok(match input {
+            serde_json::Value::String(source) => Self::Template(source),
+            _ => Self::List(conditions),
+        })
+    }
 }
 
 impl Default for ChooseConditions {
@@ -328,10 +355,19 @@ impl Default for ChooseConditions {
 
 /// If action
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IfAction {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+
+    /// Editor note
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
+    /// Whether to continue after an error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continue_on_error: Option<bool>,
 
     /// Condition(s) to evaluate
     pub r#if: ChooseConditions,
