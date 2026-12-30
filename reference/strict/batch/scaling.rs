@@ -187,7 +187,44 @@ pub fn dispatch(operation: &str, args: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve;
     use serde_json::json;
+
+    #[test]
+    fn scaling_preserves_the_opaque_id_and_rejects_ambiguous_or_invalid_ranges() {
+        let input = concat!(
+            r#"{"request_id":"opaque/05","op":"scaling.states","args":{"source":["1","10"]}}"#,
+            "\n",
+            r#"{"request_id":"opaque/06","op":"scaling.states","args":{"source":["1","4"],"source":["1","10"]}}"#,
+            "\n",
+            r#"{"request_id":"opaque/07","op":"scaling.scale","args":{"source":["1","0"],"target":["1","100"],"value":"2"}}"#,
+            "\n",
+        );
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        let rows: Vec<Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows[0],
+            json!({"request_id":"opaque/05","result":{"ok":{"kind":"int","value":"10"}}})
+        );
+        for (row, (id, detail)) in rows[1..]
+            .iter()
+            .zip([("opaque/06", "duplicate field"), ("opaque/07", "zero")])
+        {
+            assert_eq!(row["request_id"], id);
+            assert_eq!(row["result"]["error"]["code"], "BindingError");
+            assert!(row["result"]["error"]["detail"]
+                .as_str()
+                .unwrap()
+                .contains(detail));
+            assert!(row["result"].get("ok").is_none());
+        }
+        assert_eq!(rows.len(), 3);
+    }
 
     #[test]
     fn int_reply_preserves_large_rust_integer_without_json_number_conversion() {

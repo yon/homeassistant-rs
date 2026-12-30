@@ -40,15 +40,59 @@ pub fn dispatch_with(
 }
 
 /// Dispatch one template request to the production validator.
-pub fn dispatch(args: &str) -> TemplateResult {
+pub fn dispatch(op: &str, args: &str) -> TemplateResult {
+    if op != "template.validate" {
+        return TemplateResult::Error(BindingError::new(format!(
+            "unsupported template operation: {op}"
+        )));
+    }
     dispatch_with(args, execute)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::serve;
     use ha_core::template_validation::Output;
     use serde_json::{json, to_value, Value};
+
+    #[test]
+    fn the_wire_keeps_the_exact_template_integer_and_rejects_another_suite() {
+        let args = r#"{"op":"validate","target":{"kind":"preview","name":"Test","attribute":"state"},"validator":{"kind":"number","return_type":"int","bounds":{"kind":"maximum","max":"18446744073709551617"}},"input":{"value":{"kind":"int","value":"18446744073709551617"},"display":"18446744073709551617"}}"#;
+        let input = format!(
+            "{{\"request_id\":\"opaque/09\",\"op\":\"units.convert\",\"args\":{args}}}\n\
+             {{\"request_id\":\"opaque/02\",\"op\":\"template.validate\",\"args\":{args}}}\n"
+        );
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                r#"{"request_id":"opaque/09","result":{"error":{"code":"BindingError","detail":"unsupported template operation: units.convert"}}}"#,
+                "\n",
+                r#"{"request_id":"opaque/02","result":{"ok":{"result":{"kind":"int","value":"18446744073709551617"},"diagnostic":null}}}"#,
+                "\n",
+            )
+        );
+    }
+
+    #[test]
+    fn a_duplicate_template_argument_returns_binding_error_without_an_ok() {
+        let input = concat!(
+            r#"{"request_id":"opaque/03","op":"template.validate","args":{"op":"identifier","op":"identifier","kind":"repair","platform":"sensor","section_unique_id":"floor","config":{"unique_id":"room"}}}"#,
+            "\n",
+        );
+        let mut output = Vec::new();
+        serve(input.as_bytes(), &mut output).unwrap();
+        let reply: Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(reply["request_id"], json!("opaque/03"));
+        assert_eq!(reply["result"]["error"]["code"], "BindingError");
+        assert!(reply["result"]["error"]["detail"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate field"));
+        assert!(reply["result"].get("ok").is_none());
+    }
 
     fn validate(validator: Value, input: Value) -> Value {
         json!({
@@ -232,12 +276,12 @@ mod tests {
                 json!({"value":{"kind":"float","value":input},"display":input}),
             )
             .to_string();
-            let tagged = to_value(dispatch(&args)).unwrap();
+            let tagged = to_value(dispatch("template.validate", &args)).unwrap();
             assert_eq!(tagged["ok"]["result"], expected, "{side} {bound}");
 
             let bare = args.replace(&format!(r#"{{"float":"{bound}"}}"#), bound);
             assert_ne!(bare, args);
-            bare_outcomes.push(to_value(dispatch(&bare)).unwrap());
+            bare_outcomes.push(to_value(dispatch("template.validate", &bare)).unwrap());
         }
         assert!(
             bare_outcomes.iter().all(|outcome| {

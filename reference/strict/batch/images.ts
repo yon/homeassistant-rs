@@ -4,7 +4,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import pin from '../../manifest.json';
 import { sha256 } from './evidence';
-import { type Suite, suiteInfo } from './suites';
+import { type Suite, selectSuite, suiteInfo } from './suites';
 
 const trusted = (...parts: string[]) => join(import.meta.dir, ...parts);
 const core = 'crates/ha-core';
@@ -69,6 +69,7 @@ export function applyMutation(path: string, source: string, mutation: Mutation, 
 }
 
 export function buildRust(dir: string, candidate: string, revision: string, suite: Suite, mutation?: Mutation) {
+  const adapterFile = { units: 'units.rs', template: 'template.rs', scaling: 'scaling.rs' }[selectSuite(suite)];
   const trustedWorkspace = readFileSync(trusted('../../../Cargo.toml'), 'utf8');
   assert.equal(git(candidate, 'show', `${revision}:Cargo.toml`).toString(), trustedWorkspace, 'Candidate changed workspace dependencies');
   stage(dir, 'Cargo.toml', trustedWorkspace.replace(/members = \[[^\]]*\]/, 'members = ["crates/ha-core"]'));
@@ -92,14 +93,12 @@ export function buildRust(dir: string, candidate: string, revision: string, suit
     }
   }
   assert.equal(applied, mutation !== undefined, 'Missing reviewed production Rust mutation target');
-  const adapters = Object.fromEntries(['units.rs', 'template.rs', 'scaling.rs'].map((file) => {
-    const bytes = readFileSync(trusted(file));
-    stage(dir, `${core}/examples/unit_batch/${file}`, bytes);
-    return [file, sha256(bytes)];
-  }));
+  const adapterBytes = readFileSync(trusted(adapterFile));
+  stage(dir, `${core}/examples/unit_batch/selected.rs`, adapterBytes);
+  const adapter = sha256(adapterBytes);
   const entry = readFileSync(trusted('main.rs'));
   stage(dir, `${core}/examples/unit_batch.rs`, entry);
-  const sources = { ...adapters, 'main.rs': sha256(entry) };
-  const image = build(dir, 'rust', { revision, adapters: sha256(JSON.stringify(sources)), mutation: mutation ? sha256(JSON.stringify(mutation)) : 'clean' });
-  return { image, adapter: adapters['units.rs'], adapters: sources };
+  const adapters = { [adapterFile]: adapter, 'main.rs': sha256(entry) };
+  const image = build(dir, 'rust', { revision, adapters: sha256(JSON.stringify(adapters)), mutation: mutation ? sha256(JSON.stringify(mutation)) : 'clean' });
+  return { image, adapter, adapters };
 }
