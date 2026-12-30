@@ -7,7 +7,7 @@ use serde::de::IgnoredAny;
 use serde_json::Value;
 use thiserror::Error;
 
-use super::{Conversion, ConversionError, ConvertedReading, Reading, UnitFamily};
+use super::{Conversion, ConversionError, ConvertedReading, Formula, Operand, Reading, UnitFamily};
 
 /// A validated JSON integer outside the machine integer range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,28 +43,24 @@ pub enum RawReadingError {
 /// Construct this from the original JSON text. A pre-decoded `Value` may
 /// already have rounded a wide integer, and its original digits are then lost.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RawReading<'a>(RawNumber<'a>);
+pub struct RawReading<'a>(Operand<'a>);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum RawNumber<'a> {
-    Narrow(Reading),
-    Wide(WideInteger<'a>),
-}
+/// One syntactically valid numeric token, before any range check.
+pub(crate) struct RawReadingToken<'a>(JsonNumber<'a>);
 
-enum JsonReading<'a> {
+enum JsonNumber<'a> {
     Float(&'a str),
     Integer(&'a str),
-    NonNumeric,
 }
 
-impl<'a> JsonReading<'a> {
-    fn parse(json: &'a str) -> Result<Self, RawReadingError> {
+impl<'a> RawReadingToken<'a> {
+    fn parse(json: &'a str) -> Result<Option<Self>, RawReadingError> {
         let token = trim_json_whitespace(json);
         let digits = token.strip_prefix('-').unwrap_or(token);
         match digits.as_bytes() {
-            [b'0'] => return Ok(Self::Integer("0")),
+            [b'0'] => return Ok(Some(Self(JsonNumber::Integer("0")))),
             [b'1'..=b'9', rest @ ..] if rest.iter().all(u8::is_ascii_digit) => {
-                return Ok(Self::Integer(token));
+                return Ok(Some(Self(JsonNumber::Integer(token))));
             }
             _ => {}
         }
@@ -72,27 +68,27 @@ impl<'a> JsonReading<'a> {
         // Validate the rest with serde's JSON parser, without first rounding
         // a float or rejecting an otherwise valid number for its magnitude.
         serde_json::from_str::<IgnoredAny>(token).map_err(|_| RawReadingError::MalformedJson)?;
-        if matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9')) {
-            Ok(Self::Float(token))
-        } else {
-            Ok(Self::NonNumeric)
-        }
+        Ok(matches!(token.as_bytes().first(), Some(b'-' | b'0'..=b'9'))
+            .then_some(Self(JsonNumber::Float(token))))
     }
 
-    fn number(self) -> Result<RawReading<'a>, RawReadingError> {
-        let number = match self {
-            Self::Float(token) => RawNumber::Narrow(finite_float(token)?),
-            Self::Integer(token) => {
+    pub(crate) fn parse_numeric(json: &'a str) -> Result<Self, RawReadingError> {
+        Self::parse(json)?.ok_or(RawReadingError::NonNumeric)
+    }
+
+    pub(crate) fn reading(self) -> Result<RawReading<'a>, RawReadingError> {
+        let number = match self.0 {
+            JsonNumber::Float(token) => Operand::Narrow(finite_float(token)?),
+            JsonNumber::Integer(token) => {
                 let narrow = token
                     .parse::<u64>()
                     .map(Value::from)
                     .or_else(|_| token.parse::<i64>().map(Value::from));
                 match narrow {
-                    Ok(value) => RawNumber::Narrow(Reading::try_from(&value)?),
-                    Err(_) => RawNumber::Wide(WideInteger(token)),
+                    Ok(value) => Operand::Narrow(Reading::try_from(&value)?),
+                    Err(_) => Operand::Wide(WideInteger(token)),
                 }
             }
-            Self::NonNumeric => return Err(RawReadingError::NonNumeric),
         };
         Ok(RawReading(number))
     }
@@ -102,7 +98,7 @@ pub(crate) fn trim_json_whitespace(json: &str) -> &str {
     json.trim_matches([' ', '\t', '\n', '\r'])
 }
 
-fn finite_float(token: &str) -> Result<Reading, ConversionError> {
+pub(super) fn finite_float(token: &str) -> Result<Reading, ConversionError> {
     let value = token
         .parse::<f64>()
         .map_err(|_| ConversionError::NonFiniteReading)?;
@@ -112,7 +108,7 @@ fn finite_float(token: &str) -> Result<Reading, ConversionError> {
 impl<'a> RawReading<'a> {
     /// Check a complete JSON value before it is decoded into a `Value`.
     pub fn parse_json(json: &'a str) -> Result<Self, RawReadingError> {
-        JsonReading::parse(json)?.number()
+        RawReadingToken::parse_numeric(json)?.reading()
     }
 }
 
@@ -122,14 +118,14 @@ impl Conversion {
         self,
         reading: RawReading<'a>,
     ) -> Result<RawConvertedReading<'a>, RawReadingError> {
-        let reading = match reading.0 {
-            RawNumber::Narrow(reading) => reading,
-            RawNumber::Wide(integer) if self.is_identity() => {
-                return Ok(RawConvertedReading::WideInteger(integer));
+        let number = match (reading.0, self.0) {
+            (Operand::Narrow(reading), _) => self.apply_exact(reading)?,
+            (Operand::Wide(integer), Formula::Identity) => {
+                return Ok(RawConvertedReading::WideInteger(integer))
             }
-            RawNumber::Wide(integer) => finite_float(integer.as_str())?,
+            (operand, Formula::Arithmetic(arithmetic)) => arithmetic.apply(operand)?,
         };
-        Ok(RawConvertedReading::Number(self.apply_exact(reading)?))
+        Ok(RawConvertedReading::Number(number))
     }
 }
 
@@ -141,7 +137,8 @@ impl UnitFamily {
         to: Option<&str>,
         json: &'a str,
     ) -> Result<RawConvertedReading<'a>, RawReadingError> {
-        let json = JsonReading::parse(json)?;
-        self.conversion(from, to)?.apply_raw(json.number()?)
+        let token = RawReadingToken::parse(json)?;
+        let plan = self.conversion(from, to)?;
+        plan.apply_raw(token.ok_or(RawReadingError::NonNumeric)?.reading()?)
     }
 }

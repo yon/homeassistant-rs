@@ -3,10 +3,12 @@
 use thiserror::Error;
 
 mod catalog;
+mod ratio;
 mod raw;
 mod reading;
 pub use catalog::*;
-pub(crate) use raw::trim_json_whitespace;
+use ratio::{Divisor, Operand};
+pub(crate) use raw::{trim_json_whitespace, RawReadingToken};
 pub use raw::{RawConvertedReading, RawReading, RawReadingError, WideInteger};
 pub use reading::{ConvertedReading, Reading};
 
@@ -58,7 +60,7 @@ mod sealed {
     pub struct Access(());
     pub(super) const ACCESS: Access = Access(());
 
-    pub trait Sealed: Sized {
+    pub trait Sealed: Sized + super::ratio::StockScale {
         fn prepare_distinct(self, to: Self, access: Access) -> Conversion;
     }
 }
@@ -94,11 +96,16 @@ fn unknown_unit(family: UnitFamily, unit: Option<&str>) -> ConversionError {
 #[derive(Clone, Copy, Debug)]
 enum Formula {
     Identity,
-    Linear { from: f64, to: f64 },
-    Reciprocal { from: f64, to: f64 },
+    Arithmetic(Arithmetic),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Arithmetic {
+    Linear { from: Divisor, to: f64 },
+    Reciprocal { from: Divisor, to: f64 },
     Temperature(TemperatureScale, TemperatureScale),
     FromBeaufort { to: f64 },
-    ToBeaufort { from: f64 },
+    ToBeaufort { from: Divisor },
 }
 
 /// A reusable conversion selected before a reading arrives.
@@ -116,7 +123,13 @@ impl Conversion {
         if from == to {
             Self(Formula::Identity)
         } else {
-            from.prepare_distinct(to, sealed::ACCESS)
+            let mut conversion = from.prepare_distinct(to, sealed::ACCESS);
+            if from.has_integer_divisor(sealed::ACCESS) {
+                if let Formula::Arithmetic(arithmetic) = &mut conversion.0 {
+                    arithmetic.use_integer_divisor();
+                }
+            }
+            conversion
         }
     }
 
@@ -127,44 +140,10 @@ impl Conversion {
 
     /// Convert a checked reading and retain its numeric kind for identity.
     pub fn apply_exact(self, reading: Reading) -> Result<ConvertedReading, ConversionError> {
-        let value = || reading.value();
-        let converted = match self.0 {
-            Formula::FromBeaufort { to } => {
-                let value = value();
-                if value < 0.0 {
-                    return Err(ConversionError::InvalidBeaufort);
-                }
-                let power = beaufort_power(value, |base| base.powf(1.5))?;
-                (BEAUFORT_COEFFICIENT * power) * to
-            }
-            Formula::Identity => return Ok(reading.exact()),
-            Formula::Linear { from, to } => (value() / from) * to,
-            Formula::Reciprocal { from, to } => {
-                let denominator = value() / from;
-                if denominator == 0.0 {
-                    return Err(ConversionError::ReciprocalZero);
-                }
-                to / denominator
-            }
-            Formula::Temperature(from, to) => from.convert_to(to, value()),
-            Formula::ToBeaufort { from } => {
-                let metres_per_second = value() / from;
-                let base = metres_per_second / BEAUFORT_COEFFICIENT;
-                let squared = beaufort_power(base, |base| base.powi(2))?;
-                let force = squared.powf(1.0 / 3.0);
-                if force.is_infinite() {
-                    return Err(ConversionError::BeaufortRoundingOverflow);
-                }
-                // Python rounds ties to even. Rust 1.75 has only round-away-from-zero.
-                let lower = force.floor();
-                if force - lower == 0.5 {
-                    lower + lower % 2.0
-                } else {
-                    force.round()
-                }
-            }
-        };
-        Ok(ConvertedReading::Float(converted))
+        match self.0 {
+            Formula::Arithmetic(arithmetic) => arithmetic.apply(Operand::Narrow(reading)),
+            Formula::Identity => Ok(reading.exact()),
+        }
     }
 
     /// Convert a checked reading, returning a float. Large integers may round.
@@ -207,11 +186,64 @@ impl Conversion {
         let Some(reading) = reading else {
             return Ok(None);
         };
-        if matches!(self.0, Formula::Reciprocal { .. }) && reading.is_zero() {
+        if matches!(self.0, Formula::Arithmetic(Arithmetic::Reciprocal { .. })) && reading.is_zero()
+        {
             Ok(None)
         } else {
             self.apply_exact(reading).map(Some)
         }
+    }
+}
+
+impl Arithmetic {
+    fn use_integer_divisor(&mut self) {
+        match self {
+            Self::Linear { from, .. }
+            | Self::Reciprocal { from, .. }
+            | Self::ToBeaufort { from } => {
+                *from = from.with_integer_origin();
+            }
+            Self::Temperature(..) | Self::FromBeaufort { .. } => {}
+        }
+    }
+
+    fn apply(self, operand: Operand<'_>) -> Result<ConvertedReading, ConversionError> {
+        let converted = match self {
+            Self::FromBeaufort { to } => {
+                let value = operand.float()?;
+                if value < 0.0 {
+                    return Err(ConversionError::InvalidBeaufort);
+                }
+                let power = beaufort_power(value, |base| base.powf(1.5))?;
+                (BEAUFORT_COEFFICIENT * power) * to
+            }
+            Self::Linear { from, to } => from.divide(operand)? * to,
+            Self::Reciprocal { from, to } => {
+                let denominator = from.divide(operand)?;
+                if denominator == 0.0 {
+                    return Err(ConversionError::ReciprocalZero);
+                }
+                to / denominator
+            }
+            Self::Temperature(from, to) => from.convert_to(to, operand.float()?),
+            Self::ToBeaufort { from } => {
+                let metres_per_second = from.divide(operand)?;
+                let base = metres_per_second / BEAUFORT_COEFFICIENT;
+                let squared = beaufort_power(base, |base| base.powi(2))?;
+                let force = squared.powf(1.0 / 3.0);
+                if force.is_infinite() {
+                    return Err(ConversionError::BeaufortRoundingOverflow);
+                }
+                // Python rounds ties to even. Rust 1.75 has only round-away-from-zero.
+                let lower = force.floor();
+                if force - lower == 0.5 {
+                    lower + lower % 2.0
+                } else {
+                    force.round()
+                }
+            }
+        };
+        Ok(ConvertedReading::Float(converted))
     }
 }
 
@@ -225,7 +257,10 @@ fn beaufort_power(base: f64, power: impl FnOnce(f64) -> f64) -> Result<f64, Conv
 }
 
 fn linear(from: f64, to: f64) -> Conversion {
-    Conversion(Formula::Linear { from, to })
+    Conversion(Formula::Arithmetic(Arithmetic::Linear {
+        from: Divisor::Float(from),
+        to,
+    }))
 }
 
 const fn linear_ratio(scale: f64) -> f64 {
@@ -250,10 +285,10 @@ impl EfficiencyScale {
         if self.1 == to.1 {
             linear(self.ratio(), to.ratio())
         } else {
-            Conversion(Formula::Reciprocal {
-                from: self.ratio(),
+            Conversion(Formula::Arithmetic(Arithmetic::Reciprocal {
+                from: Divisor::Float(self.ratio()),
                 to: to.ratio(),
-            })
+            }))
         }
     }
 }
@@ -277,8 +312,14 @@ impl SpeedScale {
     fn convert_to(self, to: Self) -> Conversion {
         match (self, to) {
             (Self::Linear(from), Self::Linear(to)) => linear(from, to),
-            (Self::Beaufort, Self::Linear(to)) => Conversion(Formula::FromBeaufort { to }),
-            (Self::Linear(from), Self::Beaufort) => Conversion(Formula::ToBeaufort { from }),
+            (Self::Beaufort, Self::Linear(to)) => {
+                Conversion(Formula::Arithmetic(Arithmetic::FromBeaufort { to }))
+            }
+            (Self::Linear(from), Self::Beaufort) => {
+                Conversion(Formula::Arithmetic(Arithmetic::ToBeaufort {
+                    from: Divisor::Float(from),
+                }))
+            }
             (Self::Beaufort, Self::Beaufort) => Conversion(Formula::Identity),
         }
     }
@@ -304,7 +345,7 @@ impl TemperatureScale {
     }
 
     fn prepare(self, to: Self) -> Conversion {
-        Conversion(Formula::Temperature(self, to))
+        Conversion(Formula::Arithmetic(Arithmetic::Temperature(self, to)))
     }
 
     fn convert_to(self, to: Self, value: f64) -> f64 {

@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::units::{
     enum_catalog, trim_json_whitespace, Conversion, ConversionError, ConvertedReading,
-    RawConvertedReading, RawReading, RawReadingError, Reading, UnitFamily,
+    RawConvertedReading, RawReadingError, RawReadingToken, Reading, UnitFamily,
 };
 
 mod preferences;
@@ -333,7 +333,7 @@ impl UnitSystem {
         Ok(self.reading_conversion(field, from)?.apply_exact(value)?)
     }
 
-    /// Check a raw JSON reading before resolving the units and converting it.
+    /// Check JSON syntax and numeric kind before resolving the units and converting.
     ///
     /// A JSON Boolean stays a Boolean on identity. Otherwise it converts as
     /// one or zero through the same plan as a numeric reading.
@@ -348,10 +348,10 @@ impl UnitSystem {
             "true" => true,
             "false" => false,
             _ => {
-                let value = RawReading::parse_json(token)?;
+                let value = RawReadingToken::parse_numeric(token)?;
                 return self
                     .reading_conversion(field, from)?
-                    .apply_raw(value)
+                    .apply_raw(value.reading()?)
                     .map(RawHouseholdReading::Number);
             }
         };
