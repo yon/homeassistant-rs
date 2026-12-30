@@ -3,8 +3,11 @@
 use thiserror::Error;
 
 mod catalog;
+mod raw;
 mod reading;
 pub use catalog::*;
+pub(crate) use raw::trim_json_whitespace;
+pub use raw::{RawConvertedReading, RawReading, RawReadingError, WideInteger};
 pub use reading::{ConvertedReading, Reading};
 
 /// One named member of a Home Assistant unit enum.

@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::units::{enum_catalog, ConversionError, ConvertedReading, Reading, UnitFamily};
+use crate::units::{
+    enum_catalog, trim_json_whitespace, Conversion, ConversionError, ConvertedReading,
+    RawConvertedReading, RawReading, RawReadingError, Reading, UnitFamily,
+};
 
 mod preferences;
 
@@ -245,6 +248,13 @@ pub enum ReadingError {
     Conversion(#[from] ConversionError),
 }
 
+/// A household raw conversion can preserve a Boolean on identity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawHouseholdReading<'a> {
+    Number(RawConvertedReading<'a>),
+    Boolean(bool),
+}
+
 /// A built-in system or a complete set of validated custom defaults.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnitSystem(Defaults);
@@ -304,8 +314,10 @@ impl UnitSystem {
         }
     }
 
-    /// Convert a numeric reading to the household default for the given field.
-    /// Identity preserves the original number and its kind; arithmetic returns a float.
+    /// Convert a pre-decoded numeric reading to the household default.
+    ///
+    /// Identity preserves the decoded number, but cannot recover digits that
+    /// were lost during decoding. Use [`Self::convert_raw_reading`] for raw JSON.
     pub fn convert_reading(
         &self,
         field: DefaultUnit,
@@ -318,10 +330,49 @@ impl UnitSystem {
             ConversionError::NonNumericReading => ReadingError::NonNumeric,
             error => ReadingError::Conversion(error),
         })?;
-        Ok(field
+        Ok(self.reading_conversion(field, from)?.apply_exact(value)?)
+    }
+
+    /// Check a raw JSON reading before resolving the units and converting it.
+    ///
+    /// A JSON Boolean stays a Boolean on identity. Otherwise it converts as
+    /// one or zero through the same plan as a numeric reading.
+    pub fn convert_raw_reading<'a>(
+        &self,
+        field: DefaultUnit,
+        from: &str,
+        json: &'a str,
+    ) -> Result<RawHouseholdReading<'a>, RawReadingError> {
+        let token = trim_json_whitespace(json);
+        let boolean = match token {
+            "true" => true,
+            "false" => false,
+            _ => {
+                let value = RawReading::parse_json(token)?;
+                return self
+                    .reading_conversion(field, from)?
+                    .apply_raw(value)
+                    .map(RawHouseholdReading::Number);
+            }
+        };
+        let plan = self.reading_conversion(field, from)?;
+        if plan.is_identity() {
+            return Ok(RawHouseholdReading::Boolean(boolean));
+        }
+        let value = Reading::try_from(&Value::from(u8::from(boolean)))?;
+        Ok(RawHouseholdReading::Number(RawConvertedReading::Number(
+            plan.apply_exact(value)?,
+        )))
+    }
+
+    fn reading_conversion(
+        &self,
+        field: DefaultUnit,
+        from: &str,
+    ) -> Result<Conversion, ConversionError> {
+        field
             .converter()
-            .conversion(Some(from), Some(self.default_unit(field)))?
-            .apply_exact(value)?)
+            .conversion(Some(from), Some(self.default_unit(field)))
     }
 
     /// Choose a target for a known sensor class. `None` preserves the native label.
