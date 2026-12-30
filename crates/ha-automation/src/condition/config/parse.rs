@@ -1,7 +1,8 @@
 use super::model::{Checked, CheckedState, Enabled, Kind, Logic, MatchMode, Options};
 use super::{ConfigError, Issue, IssueCode, PathPart};
 use crate::trigger::StateMatch;
-use ha_core::EntityId;
+use ha_core::entity_config::entity_ids_or_uuids;
+use ha_template::{validate_draft, DraftValidationError};
 use serde_json::{Map, Value};
 
 const CONDITION: &str = "condition";
@@ -11,7 +12,6 @@ const OPTIONS: [&str; 3] = ["alias", "enabled", "note"];
 pub(super) struct Parser {
     pub(super) errors: Vec<Issue>,
     pub(super) unsupported: Option<ConfigError>,
-    template_parser: minijinja::Environment<'static>,
 }
 
 fn key(path: &[PathPart], name: &str) -> Vec<PathPart> {
@@ -25,7 +25,6 @@ impl Parser {
         Self {
             errors: Vec::new(),
             unsupported: None,
-            template_parser: minijinja::Environment::new(),
         }
     }
 
@@ -85,33 +84,22 @@ impl Parser {
     }
 
     fn template(&mut self, value: &Value, path: &[PathPart]) -> Option<String> {
-        let source = match value {
-            Value::Null => {
-                self.issue(path, "template value is None", None);
-                return None;
+        self.template_result(checked_template(value), path)
+    }
+
+    fn template_result(
+        &mut self,
+        result: Result<String, DraftValidationError>,
+        path: &[PathPart],
+    ) -> Option<String> {
+        match result {
+            Ok(source) => Some(source),
+            Err(DraftValidationError::Invalid(message)) => {
+                self.issue(path, message, None);
+                None
             }
-            Value::Object(_) | Value::Array(_) => {
-                self.issue(path, "template value should be a string", None);
-                return None;
-            }
-            Value::String(s) => s.trim().to_owned(),
-            other => display(other),
-        };
-        match self.template_parser.template_from_str(&source) {
-            Ok(_) => Some(source),
-            Err(error) => {
-                // MiniJinja and Jinja name the same grammar token differently.
-                if error.kind() == minijinja::ErrorKind::SyntaxError
-                    && error.detail()
-                        == Some("unexpected end of input, expected end of variable block")
-                {
-                    self.issue(path,"invalid template (TemplateSyntaxError: unexpected end of template, expected 'end of print statement'.)",None);
-                } else {
-                    self.unsupported(
-                        path,
-                        format!("unmapped template syntax diagnostic: {error}"),
-                    );
-                }
+            Err(DraftValidationError::Unsupported(feature)) => {
+                self.unsupported(path, feature);
                 None
             }
         }
@@ -133,8 +121,17 @@ impl Parser {
         let enabled = map.get("enabled").and_then(|value| {
             if let Some(boolean) = boolean(value) {
                 Some(Enabled::Literal(boolean))
-            } else if value.is_string() {
-                self.template(value, &key(path, "enabled"))
+            } else if let Some(source) = value.as_str() {
+                let result = checked_template(value).map_err(|error| match error {
+                    // Stock tries boolean first and reports that alternative's
+                    // diagnostic when both the boolean and template are invalid.
+                    DraftValidationError::Invalid(_) => DraftValidationError::Invalid(format!(
+                        "invalid boolean value {}",
+                        source.trim().to_lowercase()
+                    )),
+                    other => other,
+                });
+                self.template_result(result, &key(path, "enabled"))
                     .map(Enabled::Template)
             } else {
                 self.issue(
@@ -173,14 +170,14 @@ impl Parser {
         let Some(map) = input.as_object() else {
             if !action && input.as_str().is_some_and(dynamic) {
                 let before = self.errors.len();
-                let prior_unsupported = self.unsupported.take();
-                let compiled = self.template(input, path);
-                self.unsupported = prior_unsupported;
-                if compiled.is_some() {
-                    return compiled.map(|source| Checked {
+                if let Some(source) = self.template(input, path) {
+                    return Some(Checked {
                         kind: Kind::Template(source),
                         options: Options::default(),
                     });
+                }
+                if self.unsupported.is_some() {
+                    return None;
                 }
                 self.errors.truncate(before);
             }
@@ -258,92 +255,79 @@ impl Parser {
             self.issue(path, "Cannot use 'for' with an attribute", None);
             return None;
         }
-        let ids = self
-            .required(map, "entity_id", path)
-            .and_then(|value| self.ids(value, &key(path, "entity_id")));
-        let state =
-            self.required(map, "state", path).and_then(|value| {
-                match serde_json::from_value::<StateMatch>(value.clone()) {
-                    Ok(value) => Some(value),
-                    Err(_) if map.contains_key("attribute") => {
-                        self.unsupported(&key(path, "state"), "non-string attribute match");
-                        None
-                    }
-                    Err(_) => {
-                        self.issue(&key(path, "state"), "expected str", None);
-                        None
-                    }
-                }
-            });
+        let ids = self.required(map, "entity_id", path).and_then(|value| {
+            entity_ids_or_uuids(value)
+                .map_err(|error| self.issue(&key(path, "entity_id"), error.to_string(), None))
+                .ok()
+        });
+        let state = self.required(map, "state", path).and_then(|value| {
+            self.state_match(value, &key(path, "state"), map.contains_key("attribute"))
+        });
         let mode = match map.get("match") {
-            None => MatchMode::All,
-            Some(Value::String(value)) if value.eq_ignore_ascii_case("all") => MatchMode::All,
-            Some(Value::String(value)) if value.eq_ignore_ascii_case("any") => MatchMode::Any,
+            None => Some(MatchMode::All),
+            Some(Value::String(value)) if value.eq_ignore_ascii_case("all") => Some(MatchMode::All),
+            Some(Value::String(value)) if value.eq_ignore_ascii_case("any") => Some(MatchMode::Any),
             _ => {
-                self.issue(&key(path, "match"), "expected 'all' or 'any'", None);
-                return None;
+                self.issue(
+                    &key(path, "match"),
+                    "expected 'all' or 'any'",
+                    Some(IssueCode::NoMatch),
+                );
+                None
             }
         };
         let attribute = match map.get("attribute") {
-            Some(Value::String(value)) => Some(value.clone()),
-            None => None,
+            Some(Value::String(value)) => Some(Some(value.clone())),
+            None => Some(None),
             _ => {
-                self.issue(&key(path, "attribute"), "expected str", None);
-                return None;
+                self.issue(
+                    &key(path, "attribute"),
+                    "expected str",
+                    Some(IssueCode::Type),
+                );
+                None
             }
         };
-        let ids = ids?;
-        let state = state?;
+        let (ids, state, mode, attribute) = (ids?, state?, mode?, attribute?);
         if map.contains_key("for") {
             self.unsupported(&key(path, "for"), "state duration projection");
             return None;
         }
         Some(CheckedState {
-            entity_ids: ids,
+            entity_ids: ids.into_iter().map(String::from).collect(),
             state,
             attribute,
             mode,
         })
     }
 
-    fn ids(&mut self, value: &Value, path: &[PathPart]) -> Option<Vec<String>> {
-        let ids: Vec<&str> = match value {
-            Value::String(text) => text.split(',').map(str::trim).collect(),
-            Value::Array(items) => {
-                let Some(ids) = items.iter().map(Value::as_str).collect::<Option<_>>() else {
-                    self.issue(path, "Entity IDs must contain strings", None);
-                    return None;
-                };
-                ids
+    fn state_match(
+        &mut self,
+        value: &Value,
+        path: &[PathPart],
+        attribute: bool,
+    ) -> Option<StateMatch> {
+        if let Ok(state) = serde::Deserialize::deserialize(value) {
+            return Some(state);
+        }
+        // Attribute presence selects a different stock schema. Non-string
+        // attribute states stay outside this draft representation.
+        if attribute {
+            self.unsupported(path, "non-string attribute match");
+        } else if let Some(items) = value.as_array() {
+            for (index, _) in items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| !item.is_string())
+            {
+                let mut at = path.to_vec();
+                at.push(PathPart::Index(index));
+                self.issue(&at, "expected str", Some(IssueCode::Type));
             }
-            Value::Null => {
-                self.issue(path, "Entity IDs cannot be None", None);
-                return None;
-            }
-            _ => {
-                self.issue(path, "Entity IDs must be a string or a list", None);
-                return None;
-            }
-        };
-        let ids = ids
-            .into_iter()
-            .map(|id| {
-                let lower = id.to_lowercase();
-                if lower.parse::<EntityId>().is_ok() {
-                    Some(lower)
-                } else if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                    Some(id.into())
-                } else {
-                    self.issue(
-                        path,
-                        format!("Entity {id} is neither a valid entity ID nor a valid UUID"),
-                        None,
-                    );
-                    None
-                }
-            })
-            .collect::<Option<_>>()?;
-        Some(ids)
+        } else {
+            self.issue(path, "expected str", Some(IssueCode::Type));
+        }
+        None
     }
 }
 
@@ -351,6 +335,25 @@ fn logic(name: &str) -> Option<Logic> {
     Logic::KEYS
         .into_iter()
         .find_map(|(key, op)| (key == name).then_some(op))
+}
+
+fn checked_template(value: &Value) -> Result<String, DraftValidationError> {
+    let source = match value {
+        Value::Null => {
+            return Err(DraftValidationError::Invalid(
+                "template value is None".into(),
+            ))
+        }
+        Value::Object(_) | Value::Array(_) => {
+            return Err(DraftValidationError::Invalid(
+                "template value should be a string".into(),
+            ));
+        }
+        Value::String(source) => source.trim().to_owned(),
+        other => display(other),
+    };
+    validate_draft(&source)?;
+    Ok(source)
 }
 
 pub(super) fn dynamic(value: &str) -> bool {

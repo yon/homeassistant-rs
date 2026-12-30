@@ -28,9 +28,11 @@ pub enum PathPart {
 #[serde(rename_all = "snake_case")]
 pub enum IssueCode {
     Coerce,
+    NoMatch,
     Required,
     ExtraKeysNotAllowed,
     Type,
+    Exclusive,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -194,11 +196,12 @@ fn check(schema: Schema, input: &Value, path: &[PathPart]) -> Result<CheckedInpu
             .map(CheckedInput::Single),
         Schema::Conditions => Some(CheckedInput::List(parser.list(input, path))),
     };
-    if let Some(unsupported) = parser.unsupported {
-        return Err(unsupported);
-    }
+    // An unsupported child cannot make errors owned by other fields disappear.
     if !parser.errors.is_empty() {
         return Err(ConfigError::Invalid(parser.errors));
+    }
+    if let Some(unsupported) = parser.unsupported {
+        return Err(unsupported);
     }
     parsed.ok_or_else(|| ConfigError::Unsupported {
         path: path.to_vec(),

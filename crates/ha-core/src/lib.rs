@@ -5,6 +5,7 @@
 
 mod context;
 pub mod domains;
+pub mod entity_config;
 mod entity_id;
 mod event;
 pub mod scaling;

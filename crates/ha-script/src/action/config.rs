@@ -36,11 +36,15 @@ type OwnerRule = (
     Option<&'static [&'static str]>,
 );
 
+struct SelectedAction<'a> {
+    owner: Owner,
+    map: &'a Map<String, Value>,
+    keys: &'static [&'static str],
+    options: Option<&'static [&'static str]>,
+}
+
 impl Owner {
-    fn checked<'a>(
-        input: &'a Value,
-        path: &[PathPart],
-    ) -> Result<(Self, &'a Map<String, Value>), ConfigError> {
+    fn select<'a>(input: &'a Value, path: &[PathPart]) -> Result<SelectedAction<'a>, ConfigError> {
         // Keep the pinned ACTIONS_MAP order. The same row owns selection and allowed keys.
         // The condition schema checks its own options. Device actions accept integration fields.
         let owners: &[OwnerRule] = &[
@@ -98,30 +102,24 @@ impl Owner {
         if matches!(owner, Self::Service) {
             check_service_name(map, path)?;
         }
-        let Some(options) = options else {
-            return Ok((owner, map));
+        Ok(SelectedAction {
+            owner,
+            map,
+            keys,
+            options,
+        })
+    }
+}
+
+impl SelectedAction<'_> {
+    fn extra_key(&self, path: &[PathPart], name: &str) -> Option<Issue> {
+        let options = self.options?;
+        let allowed = || {
+            BASE_OPTIONS
+                .into_iter()
+                .chain(self.keys.iter().chain(options).copied())
         };
-        let errors: Vec<_> = map
-            .keys()
-            .map(String::as_str)
-            .filter(|name| {
-                !BASE_OPTIONS.contains(name) && !keys.contains(name) && !options.contains(name)
-            })
-            .map(|name| {
-                Issue::extra_key(
-                    path,
-                    name,
-                    BASE_OPTIONS
-                        .into_iter()
-                        .chain(keys.iter().chain(options).copied()),
-                )
-            })
-            .collect();
-        if errors.is_empty() {
-            Ok((owner, map))
-        } else {
-            Err(ConfigError::Invalid(errors))
-        }
+        (!allowed().any(|key| key == name)).then(|| Issue::extra_key(path, name, allowed()))
     }
 }
 
@@ -145,9 +143,9 @@ fn check_service_name(map: &Map<String, Value>, path: &[PathPart]) -> Result<(),
             ));
         }
         return Err(invalid(
-            key(path, "<service name>"),
+            key(path, "service name"),
             "two or more values in the same group of exclusion 'service name'",
-            None,
+            Some(IssueCode::Exclusive),
         ));
     }
     let Some(name) = name.as_str() else {
@@ -229,6 +227,8 @@ fn project_condition(condition: &Normalized, path: &[PathPart], report: &mut Rep
 }
 
 /// Validate script condition actions, including conditions nested inside `if`.
+///
+/// Diagnostics within an `if` action follow the input mapping's key order.
 pub fn normalize_script(input: &Value) -> Result<NormalizedScript, ConfigError> {
     sequence(input, &[]).map(NormalizedScript)
 }
@@ -236,78 +236,106 @@ pub fn normalize_script(input: &Value) -> Result<NormalizedScript, ConfigError> 
 fn sequence(input: &Value, path: &[PathPart]) -> Result<Vec<CheckedAction>, ConfigError> {
     match input {
         Value::Null => Ok(Vec::new()),
-        Value::Array(items) => collect(
-            items
-                .iter()
-                .enumerate()
-                .map(|(idx, item)| checked_action(item, &at(path, PathPart::Index(idx)))),
-        ),
+        Value::Array(items) => {
+            let mut actions = Ok(Vec::new());
+            for (idx, item) in items.iter().enumerate() {
+                let action = checked_action(item, &at(path, PathPart::Index(idx)));
+                actions = combine(actions, action, |mut actions, action| {
+                    actions.push(action);
+                    actions
+                });
+            }
+            actions
+        }
         item => checked_action(item, path).map(|item| vec![item]),
     }
 }
 
-fn collect<T>(
-    items: impl IntoIterator<Item = Result<T, ConfigError>>,
-) -> Result<Vec<T>, ConfigError> {
-    let mut values = Vec::new();
-    let mut problems = Vec::new();
-    for item in items {
-        match item {
-            Ok(value) => values.push(value),
-            Err(ConfigError::Invalid(mut errors)) => problems.append(&mut errors),
-            Err(unsupported) => return Err(unsupported),
+fn combine<A, B, T>(
+    first: Result<A, ConfigError>,
+    second: Result<B, ConfigError>,
+    checked: impl FnOnce(A, B) -> T,
+) -> Result<T, ConfigError> {
+    use ConfigError::Invalid;
+    match (first, second) {
+        (Ok(first), Ok(second)) => Ok(checked(first, second)),
+        (Err(Invalid(mut first)), Err(Invalid(second))) => {
+            first.extend(second);
+            Err(Invalid(first))
         }
-    }
-    if problems.is_empty() {
-        Ok(values)
-    } else {
-        Err(ConfigError::Invalid(problems))
+        // An unsupported step cannot hide invalid configuration in another step.
+        (Err(error @ Invalid(_)), _) | (_, Err(error @ Invalid(_))) => Err(error),
+        (Err(error), _) | (_, Err(error)) => Err(error),
     }
 }
 
 fn checked_action(input: &Value, path: &[PathPart]) -> Result<CheckedAction, ConfigError> {
-    let (owner, map) = Owner::checked(input, path)?;
-    match owner {
-        Owner::Condition => {
-            config::normalize_at(Schema::ConditionAction, input, path).map(CheckedAction::Condition)
-        }
-        Owner::If => {
-            let required = |name| {
-                map.get(name).ok_or_else(|| {
-                    invalid(
-                        key(path, name),
-                        "required key not provided",
-                        Some(IssueCode::Required),
-                    )
-                })
-            };
-            let conditions =
-                config::normalize_at(Schema::Conditions, required("if")?, &key(path, "if"))?;
-            if let Some(name) = map
+    let selected = Owner::select(input, path)?;
+    match selected.owner {
+        Owner::Condition => Ok(CheckedAction::Condition(config::normalize_at(
+            Schema::ConditionAction,
+            input,
+            path,
+        )?)),
+        Owner::If => checked_if(&selected, path),
+        _ => {
+            let issues: Vec<_> = selected
+                .map
                 .keys()
-                .find(|name| BASE_OPTIONS.contains(&name.as_str()))
-            {
-                return Err(ConfigError::Unsupported {
-                    path: key(path, name),
-                    feature: "options on script if action".into(),
-                });
+                .filter_map(|name| selected.extra_key(path, name))
+                .collect();
+            if !issues.is_empty() {
+                return Err(ConfigError::Invalid(issues));
             }
-            let then = sequence(required("then")?, &key(path, "then"))?;
-            let otherwise = map
-                .get("else")
-                .map(|items| sequence(items, &key(path, "else")))
-                .transpose()?;
-            Ok(CheckedAction::If {
-                conditions,
-                then,
-                otherwise,
+            Err(ConfigError::Unsupported {
+                path: path.to_vec(),
+                feature: "script action schema outside condition validation".into(),
             })
         }
-        _ => Err(ConfigError::Unsupported {
-            path: path.to_vec(),
-            feature: "script action schema outside condition validation".into(),
-        }),
     }
+}
+
+fn checked_if(
+    selected: &SelectedAction<'_>,
+    path: &[PathPart],
+) -> Result<CheckedAction, ConfigError> {
+    let missing = |name| {
+        invalid(
+            key(path, name),
+            "required key not provided",
+            Some(IssueCode::Required),
+        )
+    };
+    let mut conditions = None;
+    let mut then = None;
+    let mut otherwise = None;
+    let mut checks = Ok(());
+    for (name, input) in selected.map {
+        let field = match name.as_str() {
+            "if" => config::normalize_at(Schema::Conditions, input, &key(path, name))
+                .map(|value| conditions = Some(value)),
+            "then" => sequence(input, &key(path, name)).map(|value| then = Some(value)),
+            "else" => sequence(input, &key(path, name)).map(|value| otherwise = Some(value)),
+            name if BASE_OPTIONS.contains(&name) => Err(ConfigError::Unsupported {
+                path: key(path, name),
+                feature: "options on script if action".into(),
+            }),
+            name => match selected.extra_key(path, name) {
+                Some(issue) => Err(ConfigError::Invalid(vec![issue])),
+                None => Ok(()),
+            },
+        };
+        checks = combine(checks, field, |(), ()| ());
+    }
+    if !selected.map.contains_key("then") {
+        checks = combine(checks, Err(missing("then")), |(), ()| ());
+    }
+    checks?;
+    Ok(CheckedAction::If {
+        conditions: conditions.ok_or_else(|| missing("if"))?,
+        then: then.ok_or_else(|| missing("then"))?,
+        otherwise,
+    })
 }
 
 #[cfg(test)]

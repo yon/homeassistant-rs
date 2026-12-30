@@ -12,7 +12,7 @@ chrono = { workspace = true }
 ha-core = { workspace = true }
 ha-event-bus = { workspace = true }
 ha-state-store = { workspace = true }
-minijinja = { workspace = true }
+minijinja = { workspace = true, features = ["unstable_machinery"] }
 regex = "1.10"
 serde = { workspace = true }
 serde_json = { workspace = true }

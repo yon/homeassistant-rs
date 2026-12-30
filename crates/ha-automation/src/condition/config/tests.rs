@@ -248,3 +248,153 @@ fn timed_state_reports_unsupported_at_its_for_field() {
         "{result:?}"
     );
 }
+
+// Supplemental probes against the stock condition schemas. Compare complete
+// diagnostics by source owner, independent of traversal order.
+fn assert_source_issues(schema: Schema, input: Value, mut expected: Vec<Value>) {
+    let result = normalize(schema, &input);
+    let Err(ConfigError::Invalid(issues)) = result else {
+        panic!("expected source diagnostics for {input}, got {result:?}");
+    };
+    let mut actual: Vec<_> = issues.into_iter().map(|issue| json!(issue)).collect();
+    actual.sort_by_cached_key(Value::to_string);
+    expected.sort_by_cached_key(Value::to_string);
+    assert_eq!(actual, expected, "{input}");
+}
+
+fn invalid_entity_reference(display: &str) -> Value {
+    json!({
+        "path":["entity_id"], "code":null,
+        "message":format!("Entity {display} is neither a valid entity ID nor a valid UUID")
+    })
+}
+
+#[test]
+fn state_keeps_ordered_entity_and_lowercase_registry_references() {
+    let registry = "a0".repeat(16);
+    let input = json!({"condition":"state","entity_id":format!("Light.Room_A, {registry}"),
+        "state":"on","match":"ANY"});
+    assert_eq!(
+        report(Schema::Condition, input),
+        json!({"value":{"condition":"state","entity_id":["light.room_a",registry],
+            "state":"on","match":"any"},"templates":[]})
+    );
+}
+
+#[test]
+fn state_rejects_uppercase_registry_reference_without_lowercasing_it() {
+    let registry = "A0".repeat(16);
+    let input = json!({"condition":"state","entity_id":registry,"state":"on"});
+    assert_source_issues(
+        Schema::Condition,
+        input,
+        vec![invalid_entity_reference(&registry)],
+    );
+}
+
+#[test]
+fn state_rejects_invalid_entity_id_syntax() {
+    for id in [
+        "not-an-entity",
+        "light._room",
+        "light.room_",
+        "light.é",
+        "light.room__a",
+    ] {
+        let input = json!({"condition":"state","entity_id":id,"state":"on"});
+        assert_source_issues(Schema::Condition, input, vec![invalid_entity_reference(id)]);
+    }
+}
+
+#[test]
+fn state_entity_list_reports_only_first_invalid_string_at_the_field() {
+    let input = json!({"condition":"state","entity_id":["light.a","not-an-entity","also-invalid"],
+        "state":"on"});
+    assert_source_issues(
+        Schema::Condition,
+        input,
+        vec![invalid_entity_reference("not-an-entity")],
+    );
+}
+
+#[test]
+fn state_entity_list_reports_nonstring_member_with_stock_display_at_the_field() {
+    let input = json!({"condition":"state","entity_id":["light.a",false,"light.room__a"],
+        "state":"on"});
+    assert_source_issues(
+        Schema::Condition,
+        input,
+        vec![invalid_entity_reference("False")],
+    );
+}
+
+#[test]
+fn nested_state_list_member_keeps_index_and_type_diagnostic() {
+    let input = json!([{"not":{"condition":"state","entity_id":"light.a","state":["on",3]}}]);
+    assert_source_issues(
+        Schema::Conditions,
+        input,
+        vec![json!({"path":[0,"not","state",1],"code":"type","message":"expected str"})],
+    );
+}
+
+fn invalid_state_fields() -> Vec<Value> {
+    vec![
+        invalid_entity_reference("light.room__a"),
+        json!({"path":["match"],"code":"no_match","message":"expected 'all' or 'any'"}),
+        json!({"path":["attribute"],"code":"type","message":"expected str"}),
+    ]
+}
+
+#[test]
+fn state_reports_entity_match_and_attribute_errors_at_their_own_fields() {
+    let input = json!({"condition":"state","entity_id":"light.room__a","state":"on",
+        "match":"either","attribute":9});
+    assert_source_issues(Schema::Condition, input, invalid_state_fields());
+}
+
+#[test]
+fn invalid_attribute_does_not_mask_field_errors_with_unsupported_state() {
+    let input = json!({"condition":"state","entity_id":"light.room__a","state":["on",3],
+        "match":"either","attribute":9});
+    assert_source_issues(Schema::Condition, input, invalid_state_fields());
+}
+
+fn numeric_child() -> Value {
+    json!({"condition":"numeric_state","entity_id":"sensor.x","above":3})
+}
+
+#[test]
+fn unsupported_numeric_child_does_not_hide_competing_parent_key() {
+    let input = json!([{"and":[numeric_child()],"or":[]}]);
+    assert_source_issues(
+        Schema::Conditions,
+        input,
+        vec![
+            json!({"path":[0,"or"],"code":"extra_keys_not_allowed","message":"not a valid option"}),
+        ],
+    );
+}
+
+#[test]
+fn unsupported_numeric_child_does_not_hide_invalid_state_sibling() {
+    let input = json!([{"and":[numeric_child(),{"condition":"state"}]}]);
+    assert_source_issues(
+        Schema::Conditions,
+        input,
+        vec![
+            required(json!([0, "and", 1, "entity_id"])),
+            required(json!([0, "and", 1, "state"])),
+        ],
+    );
+}
+
+#[test]
+fn clean_parent_still_reports_unsupported_numeric_child_at_its_source() {
+    let input = json!([{"and":[numeric_child()]}]);
+    let actual = normalize(Schema::Conditions, &input);
+    assert!(
+        matches!(&actual, Err(ConfigError::Unsupported { path, .. }) if json!(path) == json!([0,"and",0])),
+        "{actual:?}"
+    );
+}

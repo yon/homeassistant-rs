@@ -49,11 +49,15 @@
 //! let result = engine.render(template)?;
 //! ```
 
+mod draft;
+
 mod engine;
 mod error;
 mod filters;
 mod globals;
 mod states;
+
+pub use draft::{validate_draft, DraftValidationError};
 
 pub use engine::{create_test_engine, TemplateEngine};
 pub use error::{TemplateError, TemplateResult};

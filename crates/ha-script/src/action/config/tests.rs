@@ -56,3 +56,167 @@ fn delay_in_an_if_else_arm_is_not_a_checked_condition_action() {
         "{result:?}"
     );
 }
+
+fn assert_script_diagnostics(input: Value, expected: Value) {
+    let error = normalize_script(&input).expect_err("expected invalid script draft");
+    let ConfigError::Invalid(errors) = error else {
+        panic!("expected structured script diagnostics, got {error:?}");
+    };
+    assert_eq!(json!(errors), expected);
+}
+
+#[test]
+fn if_reports_nested_missing_state_and_missing_then() {
+    assert_script_diagnostics(
+        json!([{"if":[{"or":[{"condition":"state","entity_id":"light.a"}]}]}]),
+        json!([
+            {"path":[0,"if",0,"or",0,"state"],"code":"required","message":"required key not provided"},
+            {"path":[0,"then"],"code":"required","message":"required key not provided"}
+        ]),
+    );
+}
+
+#[test]
+fn if_reports_errors_from_both_list_branches_in_order() {
+    assert_script_diagnostics(
+        json!([{
+            "if":{"condition":"state","entity_id":"light.a","state":"on"},
+            "then":[{"condition":"template"}],
+            "else":[{"not":false}]
+        }]),
+        json!([
+            {"path":[0,"then",0,"value_template"],"code":"required","message":"required key not provided"},
+            {"path":[0,"else",0,"not"],"code":null,"message":"Expected a dictionary"}
+        ]),
+    );
+}
+
+#[test]
+fn if_reports_header_and_both_mapping_branch_errors_in_order() {
+    assert_script_diagnostics(
+        json!([{
+            "if":{"condition":"state"},
+            "then":{"condition":"template"},
+            "else":{"not":false}
+        }]),
+        json!([
+            {"path":[0,"if","entity_id"],"code":"required","message":"required key not provided"},
+            {"path":[0,"if","state"],"code":"required","message":"required key not provided"},
+            {"path":[0,"then","value_template"],"code":"required","message":"required key not provided"},
+            {"path":[0,"else","not"],"code":null,"message":"Expected a dictionary"}
+        ]),
+    );
+}
+
+#[test]
+fn if_reports_header_errors_before_extra_key() {
+    assert_script_diagnostics(
+        json!([{"if":{"condition":"state"},"then":[],"extra":0}]),
+        json!([
+            {"path":[0,"if","entity_id"],"code":"required","message":"required key not provided"},
+            {"path":[0,"if","state"],"code":"required","message":"required key not provided"},
+            {"path":[0,"extra"],"code":"extra_keys_not_allowed","message":"not a valid option"}
+        ]),
+    );
+}
+
+#[test]
+fn script_reports_invalid_siblings_on_both_sides_of_valid_unsupported_step() {
+    assert_script_diagnostics(
+        json!([{"not":false},{"delay":1},{"condition":"template"}]),
+        json!([
+            {"path":[0,"not"],"code":null,"message":"Expected a dictionary"},
+            {"path":[2,"value_template"],"code":"required","message":"required key not provided"}
+        ]),
+    );
+}
+
+#[test]
+fn service_and_service_template_report_the_named_exclusion_group() {
+    assert_script_diagnostics(
+        json!([{"service":"light.turn_on","service_template":"{{ x }}"}]),
+        json!([{
+            "path":[0,"service name"],"code":"exclusive",
+            "message":"two or more values in the same group of exclusion 'service name'"
+        }]),
+    );
+}
+
+#[test]
+fn service_and_action_keep_the_action_name_conflict_diagnostic() {
+    assert_script_diagnostics(
+        json!([{"service":"light.turn_on","action":"light.turn_off"}]),
+        json!([{
+            "path":[0],"code":null,
+            "message":"Cannot specify both 'service' and 'action'. Please use 'action' only."
+        }]),
+    );
+}
+
+#[test]
+fn state_condition_owns_an_action_with_a_service_key() {
+    assert_script_diagnostics(
+        json!([{"condition":"state","entity_id":"light.a","state":"on","action":"light.turn_on"}]),
+        json!([{"path":[0,"action"],"code":"extra_keys_not_allowed","message":"not a valid option"}]),
+    );
+}
+
+#[test]
+fn valid_if_normalizes_its_header_and_both_branches() {
+    let state = json!({"condition":"state","entity_id":"light.a","state":"on"});
+    let canonical = json!({"condition":"state","entity_id":["light.a"],"state":"on","match":"all"});
+    let input = json!([{"if":state,"then":{"or":state},"else":[{"not":state}]}]);
+    assert_eq!(
+        json!(normalize_script(&input).unwrap()),
+        json!({
+            "value":[{
+                "if":[canonical],
+                "then":[{"condition":"or","conditions":[canonical]}],
+                "else":[{"condition":"not","conditions":[canonical]}]
+            }],
+            "templates":[]
+        })
+    );
+}
+
+#[test]
+fn if_reports_else_errors_first_when_else_is_the_first_source_key() {
+    let input = serde_json::from_str(
+        r#"[{"else":{"not":false},"if":{"condition":"state"},"then":{"condition":"template"}}]"#,
+    )
+    .unwrap();
+    assert_script_diagnostics(
+        input,
+        json!([
+            {"path":[0,"else","not"],"code":null,"message":"Expected a dictionary"},
+            {"path":[0,"if","entity_id"],"code":"required","message":"required key not provided"},
+            {"path":[0,"if","state"],"code":"required","message":"required key not provided"},
+            {"path":[0,"then","value_template"],"code":"required","message":"required key not provided"}
+        ]),
+    );
+}
+
+#[test]
+fn if_reports_an_extra_key_first_when_it_is_the_first_source_key() {
+    let input =
+        serde_json::from_str(r#"[{"extra":0,"if":{"condition":"state"},"then":[]}]"#).unwrap();
+    assert_script_diagnostics(
+        input,
+        json!([
+            {"path":[0,"extra"],"code":"extra_keys_not_allowed","message":"not a valid option"},
+            {"path":[0,"if","entity_id"],"code":"required","message":"required key not provided"},
+            {"path":[0,"if","state"],"code":"required","message":"required key not provided"}
+        ]),
+    );
+}
+
+#[test]
+fn script_and_condition_drafts_share_the_same_config_error_type() {
+    let result = normalize_script(&Value::Null);
+    assert!(
+        (&result as &dyn std::any::Any)
+            .is::<Result<NormalizedScript, ha_automation::condition::config::ConfigError>>(),
+        "normalize_script returned {} instead of a Result with the shared ConfigError",
+        std::any::type_name_of_val(&result)
+    );
+}

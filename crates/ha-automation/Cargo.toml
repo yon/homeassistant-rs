@@ -13,7 +13,6 @@ ha-state-store = { workspace = true }
 ha-template = { workspace = true }
 
 # Serialization
-minijinja = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
