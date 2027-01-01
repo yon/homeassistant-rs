@@ -21,13 +21,15 @@ TEMPLATE = "tests/components/template/test_validators.py"
 TEMPLATE_LOGGER = "homeassistant.components.template"
 STOCK_TEMPLATE_LOGGER = f"{TEMPLATE_LOGGER}.validators"
 SCALING = "tests/util/test_scaling.py"
+UNIT_SYSTEM = "tests/util/test_unit_system.py"
 APPROVED_SOURCES = MappingProxyType({
+    UNIT_SYSTEM: "71ad46755342801a1938df13b6eb50d656c0a73d0921406a31add2039fe1442c",
     UNITS: "0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d",
     TEMPLATE: "c67a1050b00b6091ea19e5732d32c8ab1d80b7dc01a22c9b14ab4d8a89eebaf8",
     SCALING: "9dcce215b15992bd8db450112d0f02413eeb092d30d520b4e70c2f55f881f742",
 })
 BINDINGS = MappingProxyType({
-    UNITS: "unit_conversion", TEMPLATE: "template_binding", SCALING: "scaling_binding",
+    UNITS: "unit_conversion", TEMPLATE: "template_binding", SCALING: "scaling_binding", UNIT_SYSTEM: "unit_system_binding",
 })
 TEMPLATE_MODULES = frozenset({
     "homeassistant", "homeassistant.components", TEMPLATE_LOGGER,
@@ -37,6 +39,19 @@ TEMPLATE_MODULES = frozenset({
     "tests.components.template.conftest",
 })
 SCALING_MODULES = frozenset({"homeassistant", "homeassistant.util", "homeassistant.util.percentage"})
+UNIT_SYSTEM_MODULES = frozenset({
+    "homeassistant", "homeassistant.components", "homeassistant.components.sensor",
+    "homeassistant.const", "homeassistant.core", "homeassistant.core_config",
+    "homeassistant.exceptions", "homeassistant.util", "homeassistant.util.unit_system",
+})
+UNIT_SYSTEM_ERRORS = {
+    "unit_system.lookup": {"ValueError"},
+    "unit_system.construct": {"ValueError"},
+    "unit_system.reading": {"TypeError", "HomeAssistantError"},
+}
+UNIT_SYSTEM_OPS = UNIT_SYSTEM_ERRORS.keys() | {
+    "unit_system.converted_unit", "unit_system.default", "unit_system.defaults",
+}
 MAX_REPLY_BYTES = 1024 * 1024
 
 
@@ -80,6 +95,65 @@ def verify_source(root, node):
             raise BoundaryError("approved pytest source digest mismatch")
 
 
+class StrictUnitSystemCalls:
+    """Keep one exchange open until the installed Python operation exits."""
+
+    def __init__(self, batch):
+        self.batch = batch
+        self._invoking = False
+        self._pending = None
+
+    def __call__(self, op, args, present):
+        try:
+            if not self._invoking or self._pending is not None:
+                raise BoundaryError("unit system request outside a public operation or already pending")
+            call = self.batch.start_unit_system_call(op, args)
+            self._pending = (call, None)
+            shown = present(self.batch.exchange(call))
+            self._pending = (call, shown)
+            return shown.value
+        except Exception as error:
+            self.batch.invalidate(error)
+            raise
+
+    def observe_public(self, invoke, encode_error):
+        if self._invoking:
+            error = BoundaryError("nested public unit system operation")
+            self.batch.invalidate(error)
+            raise error
+        self._invoking = True
+        errors_before = len(self.batch.errors)
+        try:
+            try:
+                value = invoke()
+            except Exception as error:
+                # Keep the original exception even if it cannot earn a receipt.
+                if len(self.batch.errors) == errors_before:
+                    if self._pending is not None and self._pending[1] is not None:
+                        self._record(error, encode_error=encode_error)
+                    else:
+                        self.batch.invalidate(error)
+                raise
+            if len(self.batch.errors) == errors_before:
+                self._record(value)
+            return value
+        finally:
+            self._pending = None
+            self._invoking = False
+
+    def _record(self, value, *, encode_error=None):
+        try:
+            if self._pending is None or self._pending[1] is None:
+                raise BoundaryError("unit system public operation completed without a reply")
+            call, shown = self._pending
+            result = shown.observe(value) if encode_error is None else encode_error(value)
+            self.batch.record_unit_system(call, result, value, membership=shown.membership)
+        except Exception as error:
+            self.batch.invalidate(error)
+            if encode_error is None:
+                raise
+
+
 class Batch:
     """Bind calls and pytest phase reports to one collection attempt per node."""
 
@@ -96,6 +170,7 @@ class Batch:
         self.seq = 0
         self.template_diagnostics = None
         self.scaling_pending = None
+        self.strict_unit_system_call = StrictUnitSystemCalls(self)
         self.imports = []
         self.errors = []
 
@@ -112,11 +187,18 @@ class Batch:
             )
             self.install_shells(strict.modules, SCALING_MODULES, "scaling")
             return []
+        operation = "unit_system.catalog" if self.node == UNIT_SYSTEM else "units.catalog"
         reply = self.exchange({"case_id": None, "node_id": None, "seq": 0,
-                               "phase": "collection", "op": "units.catalog", "args": {}})
+                               "phase": "collection", "op": operation, "args": {}})
         if set(reply) != {"ok"}:
             raise BoundaryError("missing successful Rust catalog")
-        self.binding.install(reply["ok"], self.strict_call)
+        if self.node == UNIT_SYSTEM:
+            strict = self.binding.build_strict_binding(
+                self.strict_unit_system_call, catalog=reply["ok"], invalidate=self.invalidate
+            )
+            self.install_shells(strict.modules, UNIT_SYSTEM_MODULES, "unit system")
+        else:
+            self.binding.install(reply["ok"], self.strict_call)
         return []
 
     def check_template_call_logs(self, item, expected):
@@ -278,6 +360,14 @@ class Batch:
         self.emit("inventory", cases=[{"case_id": case, "node_id": node}
                                       for node, case in self.cases.items()])
 
+        if self.lane == "strict" and self.node == UNIT_SYSTEM:
+            plan = Path(__file__).resolve().with_name("unit-system-plan.json")
+            cohort = json.loads(plan.read_bytes())["cohort"]
+            if nodes != [entry["nodeId"] for entry in cohort]:
+                raise BoundaryError("unit system collection order does not match the pinned plan")
+            session.items[:] = [item for item, entry in zip(session.items, cohort, strict=True)
+                                if entry["credit"] in {"behavior", "metadata"}]
+
     def pytest_deselected(self, items):
         if items:
             self.errors.append(f"pytest deselected {len(items)} cases")
@@ -328,8 +418,30 @@ class Batch:
                 self.scope.enter_context(self.binding.instrument_stock(self.stock_template_call))
             elif self.node == SCALING:
                 self.scope.enter_context(self.binding.instrument_stock(self.observe_stock_scaling))
+            elif self.node == UNIT_SYSTEM:
+                self.scope.enter_context(self.binding.instrument_stock(self.stock_unit_system_call))
             else:
                 self.binding.instrument_stock(self.observe)
+
+    def record_unit_system(self, call, result, value, *, membership):
+        op = call["op"]
+        if type(result) is not dict or set(result) not in ({"ok"}, {"error"}):
+            raise BoundaryError("malformed presented unit system outcome")
+        if membership:
+            target = result.get("ok")
+            if (op != "unit_system.converted_unit" or "ok" not in result
+                    or (target is not None and type(target) is not str)
+                    or value is not (target is not None)):
+                raise BoundaryError("unit system membership differs from its target")
+        elif op == "unit_system.converted_unit" and type(value) is bool:
+            raise BoundaryError("unit system membership is missing its target projection")
+        if "error" in result:
+            error = result["error"]
+            if (type(error) is not dict or set(error) != {"code", "detail"}
+                    or error["code"] not in UNIT_SYSTEM_ERRORS.get(op, ())
+                    or type(error["detail"]) is not str):
+                raise BoundaryError("unexpected unit system error")
+        self.emit("trace", **call, result=result)
 
     def start_call(self, op, args):
         if self.active is None:
@@ -339,8 +451,23 @@ class Batch:
         return {"case_id": case, "node_id": node, "seq": self.seq,
                 "phase": phase, "op": op, "args": args}
 
+    def start_unit_system_call(self, op, args):
+        if op not in UNIT_SYSTEM_OPS or type(args) is not dict:
+            raise BoundaryError("malformed unit system operation")
+        return self.start_call(op, args)
+
     def stock_template_call(self, op, args, perform):
         return self.observe_template(op, args, perform=perform)
+
+    def stock_unit_system_call(self, op, args, perform):
+        try:
+            call = self.start_unit_system_call(op, args)
+            shown = perform()
+            self.record_unit_system(call, shown.result, shown.value, membership=shown.membership)
+            return shown.value
+        except Exception as error:
+            self.invalidate(error)
+            raise
 
     def strict_call(self, op, args):
         return self.observe(op, args)
@@ -359,7 +486,6 @@ class Batch:
 
     def strict_template_call(self, op, args, present):
         return self.observe_template(op, args, present=present)
-
 
 def main() -> int:
     """Run the selected pytest lane."""

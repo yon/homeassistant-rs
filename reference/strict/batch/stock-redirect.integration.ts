@@ -11,8 +11,9 @@ import { selectSuite, type Suite, suiteInfo } from './suites';
 import scalingPlan from './scaling-plan.json';
 import templatePlan from './template-plan.json';
 import unitPlan from './unit-plan.json';
+import unitSystemPlan from './unit-system-plan.json';
 
-const plans = { units: unitPlan, template: templatePlan, scaling: scalingPlan };
+const plans = { units: unitPlan, template: templatePlan, scaling: scalingPlan, 'unit-system': unitSystemPlan };
 const plainOrjsonLoaded = 'HA_STOCK_PLAIN_ORJSON_EXECUTED';
 
 function checkRedirect(upstream: string, suite: Suite) {
@@ -21,7 +22,8 @@ function checkRedirect(upstream: string, suite: Suite) {
     const runId = randomUUID();
     const { target, testDigest } = suiteInfo(suite);
     const { observations } = captureStock(scratch, upstream, runId, suite);
-    assert.equal(stockContentSha256(observations, runId), plans[suite].stockContentSha256);
+    assert.equal(stockContentSha256(observations, runId, suite === 'unit-system' ? unitSystemPlan.cohort : undefined),
+      plans[suite].stockContentSha256);
 
     const source = join(scratch, 'stock');
     const venv = join(scratch, 'stock-env');
@@ -75,7 +77,7 @@ function checkRedirect(upstream: string, suite: Suite) {
 const upstream = Bun.argv[2];
 assert(upstream && Bun.argv.length === 3, 'Pass a Git checkout containing the pinned upstream commit');
 const failures: unknown[] = [];
-for (const suite of ['units', 'template', 'scaling'] as const) {
+for (const suite of ['units', 'template', 'scaling', 'unit-system'] as const) {
   try {
     checkRedirect(upstream, selectSuite(suite));
   } catch (error) {

@@ -1,9 +1,10 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { type CohortCase, enrolled, membershipInput, membershipTuple, verifyCohortInventory, verifyMembershipCalls } from './cohort';
 import { finiteFloat } from './exact-json';
-import { checkBatchMessage, finite, matchingReply, phases, readBatchMessage, readMessage, result, uuid } from './protocol';
-import type { Suite } from './suites';
+import { checkBatchMessage, finite, matchingReply, object, phases, readBatchMessage, readMessage, result, uuid } from './protocol';
+import { type Suite, suiteInfo } from './suites';
 
 export type Phase = 'setup' | 'call' | 'teardown';
 export type Result = { ok: unknown } | { error: { code: string; detail: string } };
@@ -19,7 +20,7 @@ export type Invocation = {
 };
 export type Call = Envelope & { kind: 'call' } & (
   | (Case & Invocation)
-  | { case_id: null; node_id: null; seq: 0; phase: 'collection'; op: 'units.catalog'; args: Record<string, never> }
+  | { case_id: null; node_id: null; seq: 0; phase: 'collection'; op: 'units.catalog' | 'unit_system.catalog'; args: Record<string, never> }
 );
 export type Reply = Envelope & { kind: 'reply'; case_id: string | null; seq: number; result: Result };
 export type Trace = Event & Invocation & { kind: 'trace'; result: Result };
@@ -44,14 +45,15 @@ export type StrictRun = {
   observationJsonl?: string;
   exchanges: readonly Exchange[];
 };
-export type FaultTarget = { nodeId: string; seq: number; failure: Failure; changed: Result };
-export type FaultExpectation = FaultTarget & { sharedDirect?: FaultTarget; omittedAfterAssertion?: readonly number[] };
-
+export type FaultTarget = { nodeId: string; seq: number; failure: Failure; changed: Result;
+  omittedAfterAssertion?: readonly number[]; membershipInput?: Record<string, unknown> };
+export type FaultExpectation = FaultTarget & { sharedDirect?: FaultTarget; additionalTarget?: FaultTarget };
 export function faultCallInventory(traces: readonly Trace[], fault: FaultExpectation): readonly Trace[] {
   const omitted = new Set<Trace>();
   for (const target of faultTargets(fault)) {
+    if (target.membershipInput) continue;
     const later = traces.filter(trace => trace.node_id === target.nodeId && trace.seq > target.seq);
-    const approved = target === fault ? fault.omittedAfterAssertion ?? [] : [];
+    const approved = target.omittedAfterAssertion ?? [];
     assert(later.every(trace => trace.phase === 'call'), 'Fault cannot omit a setup or teardown call');
     assert.deepEqual(later.map(trace => trace.seq), approved, 'Wrong later calls after the designated assertion');
     for (const trace of later) omitted.add(trace);
@@ -66,6 +68,8 @@ export type BatchEvidence = {
     testSha256: string;
     stockObservationSha256: string;
     cases: ReadonlyArray<{ nodeId: string; credit: 'behavior' | 'metadata' }>;
+    cohort?: readonly CohortCase[];
+    catalog?: unknown;
     tolerance: ReadonlyArray<{ nodeId: string; seq: number; relative: number; absolute: number }>;
     errorDetails?: ReadonlyArray<{ nodeId: string; seq: number; pattern: string }>;
     fault: FaultExpectation;
@@ -82,7 +86,7 @@ const imageId = /^sha256:[0-9a-f]{64}$/;
 const commitId = /^[0-9a-f]{40}$/;
 
 export function faultTargets(fault: FaultExpectation): readonly FaultTarget[] {
-  return fault.sharedDirect ? [fault, fault.sharedDirect] : [fault];
+  return [fault, ...fault.sharedDirect ? [fault.sharedDirect] : [], ...fault.additionalTarget ? [fault.additionalTarget] : []];
 }
 
 export function checkSharedFault(fault: FaultExpectation, traces: readonly Trace[]) {
@@ -102,7 +106,7 @@ export function checkStock(approved: BatchEvidence['approved'], stock: BatchEvid
   assert.equal(stock.testSha256, approved.testSha256, 'Wrong test digest');
   assert.equal(sha256(stock.observationJsonl), approved.stockObservationSha256, 'Wrong reviewed stock trace digest');
   uuid(stock.runId);
-  return account(approved, readObservations(stock.observationJsonl, stock.runId, 'stock', approved.suite ?? 'units'), stock.runId, stock.exitCode, false);
+  return account(approved, readObservations(stock.observationJsonl, stock.runId, 'stock', approved.suite ?? 'units'), stock.runId, stock.exitCode, false, true);
 }
 
 function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict', suite: Suite) {
@@ -115,19 +119,30 @@ function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict'
   });
 }
 
-function account(approved: BatchEvidence['approved'], observations: readonly Observation[], runId: string, exitCode: number, mutant: boolean) {
+function account(approved: BatchEvidence['approved'], observations: readonly Observation[], runId: string, exitCode: number, mutant: boolean, stock = false) {
   const inventory = observations[0];
   assert(inventory?.kind === 'inventory' && inventory.cases.length > 0, 'Missing or empty inventory');
   assert(approved.cases.length > 0 && new Set(approved.cases.map(item => item.nodeId)).size === approved.cases.length,
     'Empty or duplicate approved inventory');
-  assert.deepEqual(inventory.cases.map(entry => entry.node_id), approved.cases.map(entry => entry.nodeId), 'Incorrect inventory order or duplicate case');
+  const collection = inventory.cases.map(entry => entry.node_id);
+  const original = approved.cohort ?? approved.cases;
+  assert.deepEqual(collection, original.map(item => item.nodeId), 'Incorrect inventory order or duplicate case');
+  const collectedIds = new Map(inventory.cases.map(({ node_id, case_id }, index) => {
+    assert.equal(case_id, `${runId}:${index + 1}`, 'Wrong case identity in inventory');
+    return [node_id, case_id];
+  }));
+  if (approved.cohort) {
+    assert.deepEqual(approved.cohort.filter(enrolled), approved.cases, 'Wrong reviewed enrollment');
+    if (!stock) verifyCohortInventory(approved.cohort, collection, observations.flatMap(row =>
+      row.kind === 'phase' && row.phase === 'setup' ? [row.node_id] : []));
+  }
   const calls: Trace[] = [];
   const targets = mutant ? faultTargets(approved.fault) : [];
   let offset = 1;
   let faultCases = 0;
-  for (const [index, { nodeId, credit }] of approved.cases.entries()) {
-    const caseId = `${runId}:${index + 1}`;
-    assert.equal(inventory.cases[index].case_id, caseId, 'Wrong case identity in inventory');
+  for (const item of stock ? original : approved.cases) {
+    const { nodeId, credit } = item;
+    const caseId = collectedIds.get(nodeId);
     let seq = 1;
     for (const phase of phases) {
       for (;;) {
@@ -136,7 +151,7 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
         assert.equal(next.node_id, nodeId, 'Unexpected case order');
         assert.equal(next.case_id, caseId, 'Wrong case identity');
         assert.equal(next.seq, seq++, 'Wrong trace sequence');
-        calls.push(next);
+        if (enrolled(item)) calls.push(next);
         offset += 1;
       }
       const report = observations[offset++];
@@ -156,7 +171,7 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
         assert(!report.failure, 'Unexpected failure record on a passing phase');
       }
     }
-    assert(credit === 'behavior' ? seq > 1 : credit === 'metadata' && seq === 1,
+    if (enrolled(item)) assert(credit === 'behavior' || approved.cohort ? seq > 1 : seq === 1,
       `Wrong behavior or metadata credit for ${nodeId}`);
   }
   const end = observations[offset];
@@ -166,6 +181,9 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
   assert.deepEqual(end.errors, [], 'Batch reported binding errors');
   if (approved.suite === 'template' || approved.suite === 'scaling') {
     assert(calls.every(trace => 'ok' in trace.result), 'Batch evidence contains a binding error');
+  }
+  if (approved.suite === 'unit-system') {
+    assert(calls.every(trace => 'ok' in trace.result || trace.result.error.code !== 'BindingError'), 'Unit system evidence contains a binding error');
   }
   assert.equal(faultCases, targets.length, 'Missing designated fault case');
   assert.equal(end.status, mutant ? 1 : 0, 'Wrong pytest status');
@@ -193,16 +211,19 @@ function strictCalls(approved: BatchEvidence['approved'], run: StrictRun, mutant
     }
   }
   const traces = account(approved, observations, run.runId, run.exitCode, mutant);
-  const offset = suite === 'units' ? 1 : 0;
+  const { catalog } = suiteInfo(suite);
+  const offset = catalog === null ? 0 : 1;
   assert.equal(run.exchanges.length, traces.length + offset, 'Missing raw exchange or unexpected raw reply');
   const exchanges = run.exchanges.map(({ requestLine, replyLine }) => {
     const call = readBatchMessage(requestLine, run.runId, suite);
     const reply = suite === 'units' ? readMessage(replyLine, run.runId) : readBatchMessage(replyLine, run.runId, suite);
     assert(call.kind === 'call' && reply.kind === 'reply', 'Invalid raw exchange');
     matchingReply(call, reply);
+    if (suite === 'unit-system') result(reply.result, call.case_id === null, suite, call.op);
     return { call, reply };
   });
-  if (offset) assert.equal(exchanges[0].call.op, 'units.catalog', 'Missing catalog exchange');
+  if (offset) assert.equal(exchanges[0].call.op, catalog, 'Missing catalog exchange');
+  if (suite === 'unit-system' && approved.cohort) verifyUnitSystemCatalog(exchanges[0].reply.result, approved.catalog);
   for (const [index, trace] of traces.entries()) {
     const { call, reply } = exchanges[index + offset];
     const { result: presented, ...request } = trace;
@@ -212,14 +233,34 @@ function strictCalls(approved: BatchEvidence['approved'], run: StrictRun, mutant
   return { traces, catalog: offset ? exchanges[0].reply.result : undefined };
 }
 
+function verifyUnitSystemCatalog(reply: Result, expected: unknown) {
+  assert('ok' in reply, 'Missing Rust unit system catalog');
+  const catalog = object(reply.ok, 'unit system catalog');
+  const sensors = object(catalog.sensor_units, 'sensor unit lists');
+  const sensorUnits = Object.fromEntries(Object.entries(sensors).map(([name, labels]) => {
+    assert(Array.isArray(labels), 'Invalid sensor unit list');
+    return [name, [...labels].sort()];
+  }));
+  assert.deepEqual({ enums: catalog.enums, sensor_units: sensorUnits }, expected, 'Rust catalog differs from pinned stock');
+}
+
+function membershipCases(approved: BatchEvidence['approved']) {
+  return approved.suite === 'unit-system' ? approved.cases.filter(item => item.credit === 'metadata').map(item => item.nodeId) : [];
+}
+
 function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace[], clean: readonly Trace[]) {
   const tolerance = new Map(approved.tolerance.map(item => [key(item.nodeId, item.seq), item]));
   const details = new Map((approved.errorDetails ?? []).map(item => [key(item.nodeId, item.seq), item.pattern]));
   assert.equal(tolerance.size, approved.tolerance.length, 'Duplicate tolerance');
   assert.equal(details.size, approved.errorDetails?.length ?? 0, 'Duplicate asserted detail policy');
   assert.equal(clean.length, stock.length, 'Missing stock or strict calls');
-  for (const [index, expected] of stock.entries()) {
-    const actual = clean[index];
+  const membership = new Set(membershipCases(approved));
+  for (const node of membership) verifyMembershipCalls(stock.filter(row => row.node_id === node), clean.filter(row => row.node_id === node));
+  const orderedStock = stock.filter(row => !membership.has(row.node_id));
+  const orderedClean = clean.filter(row => !membership.has(row.node_id));
+  assert.equal(orderedClean.length, orderedStock.length, 'Missing ordered calls');
+  for (const [index, expected] of orderedStock.entries()) {
+    const actual = orderedClean[index];
     const id = key(expected.node_id, expected.seq);
     assert.deepEqual(callFields(actual), callFields(expected), `Stock case, phase, order or input mismatch: ${id}`);
     const left = expected.result;
@@ -265,6 +306,19 @@ function callFields({ node_id, phase, seq, op, args }: Trace) {
   return { node_id, phase, seq, op, args };
 }
 
+function verifyMembershipFault(clean: readonly Trace[], mutant: readonly Trace[], target: FaultTarget) {
+  const anchor = mutant.at(-1);
+  assert(anchor && isDeepStrictEqual(anchor.args, target.membershipInput), 'Membership fault did not stop at the designated input');
+  const input = membershipInput(anchor);
+  const candidates = clean.filter(trace => membershipInput(trace) === input);
+  assert.equal(candidates.length, 1, 'Membership fault must target one observed input');
+  const [original] = candidates;
+  assert.notDeepEqual(original.result, anchor.result, 'Membership fault did not change the result');
+  assert.deepEqual(anchor.result, target.changed, 'Wrong membership fault result');
+  assert.deepEqual(mutant.slice(0, -1).map(membershipTuple), clean.slice(0, clean.indexOf(original)).map(membershipTuple),
+    'Membership fault must preserve the complete ordered clean prefix');
+}
+
 export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvidence): BatchVerdict {
   assert.match(approved.revision, commitId, 'Missing committed candidate revision');
   assert(new Set([stock.runId, clean.runId, fault.runId]).size === 3, 'Reused run id');
@@ -277,18 +331,29 @@ export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvid
   compareStock(approved, baseline, good.traces);
   const broken = strictCalls(approved, fault, true);
   assert.deepEqual(broken.catalog, good.catalog, 'Unexpected change to the peer catalog');
-  const expectedFaultCalls = faultCallInventory(good.traces, approved.fault);
-  assert.equal(broken.traces.length, expectedFaultCalls.length, 'Missing or extra fault calls');
+  const membership = new Set(membershipCases(approved));
   const targets = faultTargets(approved.fault);
-  const targetByCall = new Map(targets.map(target => [key(target.nodeId, target.seq), target]));
   let changed = 0;
+  for (const node of membership) {
+    const original = good.traces.filter(row => row.node_id === node);
+    const mutant = broken.traces.filter(row => row.node_id === node);
+    const target = targets.find(item => item.nodeId === node);
+    if (target) {
+      verifyMembershipFault(original, mutant, target);
+      changed += 1;
+    } else verifyMembershipCalls(original, mutant);
+  }
+  const expectedFaultCalls = faultCallInventory(good.traces, approved.fault).filter(row => !membership.has(row.node_id));
+  const orderedFaultCalls = broken.traces.filter(row => !membership.has(row.node_id));
+  assert.equal(orderedFaultCalls.length, expectedFaultCalls.length, 'Missing or extra fault calls');
+  const targetByCall = new Map(targets.map(target => [key(target.nodeId, target.seq), target]));
   for (const [index, original] of expectedFaultCalls.entries()) {
-    const mutant = broken.traces[index];
+    const mutant = orderedFaultCalls[index];
     const id = key(original.node_id, original.seq);
     assert.deepEqual(callFields(mutant), callFields(original), `Fault changed case, phase, order or inputs: ${id}`);
     const target = targetByCall.get(id);
     if (target) {
-      result(target.changed, false, approved.suite);
+      result(target.changed, false, approved.suite, original.op);
       assert(!isDeepStrictEqual(original.result, mutant.result), `Mutant result did not change: ${id}`);
       assert.deepEqual(mutant.result, target.changed, `Wrong mutant result: ${id}`);
       changed += 1;
