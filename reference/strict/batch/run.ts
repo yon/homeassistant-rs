@@ -12,7 +12,7 @@ import { type Mutation, buildPytest, buildRust, committedHead, committedTree } f
 import { checkBatchMessage, checkUnitMessage, finite, object, readBatchMessage, result, uuid } from './protocol';
 import { type RelayPlan, relayStrictBatch } from './relay';
 import { captureStock, prepareUpstream } from './stock';
-import { type Suite, selectSuite, suiteInfo } from './suites';
+import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
 const requiredFaults = {
   units: ['arithmetic-factory', 'ratio', 'allow_none', 'type-error', 'invalid-label'],
@@ -275,7 +275,7 @@ if (import.meta.main) {
     upstream: { type: 'string' }, suite: { type: 'string', default: 'units' }, output: { type: 'string', default: 'strict-batch-result.json' },
   } });
   const { candidate = '.', 'stock-trace': stockTrace, upstream } = values;
-  const suite = selectSuite(values.suite ?? 'units');
+  const suite = selectExecutableSuite(values.suite ?? 'units');
   const output = resolve(values.output ?? 'strict-batch-result.json');
   assert(![candidate, stockTrace, upstream].some(input => input && resolve(input) === output), 'Batch output must be separate from inputs');
   await publishBatch(output, () => run({ candidate, stockTrace, upstream, suite }));
