@@ -168,8 +168,13 @@ fn checked_service(
                     name
                 };
                 check_service_name(input).map_err(|error| match error {
-                    ServiceNameError::Invalid(message) => invalid(key(path, name), &message, None),
-                    ServiceNameError::Unsupported(feature) => ConfigError::Unsupported {
+                    DraftValidationError::Compiler(message) => {
+                        invalid(key(path, original_name), &message, None)
+                    }
+                    DraftValidationError::Invalid(message) => {
+                        invalid(key(path, name), &message, None)
+                    }
+                    DraftValidationError::Unsupported(feature) => ConfigError::Unsupported {
                         path: key(path, original_name),
                         feature,
                     },
@@ -193,30 +198,30 @@ fn checked_service(
     Err(unsupported_action(path))
 }
 
-enum ServiceNameError {
-    Invalid(String),
-    Unsupported(String),
-}
-
-fn check_service_name(input: &DraftInput) -> Result<(), ServiceNameError> {
+fn check_service_name(input: &DraftInput) -> Result<(), DraftValidationError> {
     let name =
-        options::string(input).map_err(|message| ServiceNameError::Invalid(message.into()))?;
+        options::string(input).map_err(|message| DraftValidationError::Invalid(message.into()))?;
     if entity_id_or_uuid(input).is_ok_and(|reference| reference.is_entity_id()) {
         return Ok(());
     }
     if TemplateEngine::is_template(&name) {
         // Only a known rejection of the dynamic alternative exposes the
         // earlier service-format error. Neither alternative certifies a call.
-        let feature = match validate_draft(name.trim()) {
-            Ok(()) => Some("templated script service names".into()),
-            Err(DraftValidationError::Unsupported(feature)) => Some(feature),
-            Err(DraftValidationError::Invalid(_)) => None,
-        };
-        if let Some(feature) = feature {
-            return Err(ServiceNameError::Unsupported(feature));
+        match validate_draft(name.trim()) {
+            Ok(()) => {
+                return Err(DraftValidationError::Unsupported(
+                    "templated script service names".into(),
+                ));
+            }
+            Err(
+                error @ (DraftValidationError::Compiler(_) | DraftValidationError::Unsupported(_)),
+            ) => {
+                return Err(error);
+            }
+            Err(DraftValidationError::Invalid(_)) => {}
         }
     }
-    Err(ServiceNameError::Invalid(format!(
+    Err(DraftValidationError::Invalid(format!(
         "Service {name} does not match format <domain>.<name>"
     )))
 }

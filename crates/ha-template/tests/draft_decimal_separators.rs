@@ -2,6 +2,10 @@
 
 use ha_template::{validate_draft, DraftValidationError};
 
+mod support;
+
+use support::assert_escaping_compiler_error;
+
 #[test]
 fn a_separator_cannot_end_the_whole_or_fractional_part() {
     for (source, token) in [
@@ -35,11 +39,9 @@ fn a_valid_decimal_remains_available_to_compile_time_comparison() {
         validate_draft("{{ (1_0.2 < 1) and f(key=1, key=2) }}"),
         Ok(())
     );
-    assert_eq!(
-        validate_draft("{{ (1_0.2 > 1) and f(key=1, key=2) }}"),
-        Err(DraftValidationError::Invalid(
-            "invalid template (SyntaxError: keyword argument repeated: key)".into()
-        ))
+    assert_escaping_compiler_error(
+        "{{ (1_0.2 > 1) and f(key=1, key=2) }}",
+        "invalid template (SyntaxError: keyword argument repeated: key)",
     );
 }
 

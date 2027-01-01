@@ -268,11 +268,12 @@ fn check(
             .map(CheckedInput::Single),
         Schema::Conditions => Some(CheckedInput::List(parser.list(input, path))),
     };
-    match (parser.errors.is_empty(), parser.unsupported) {
+    let issues: Vec<Issue> = parser.errors.into_iter().map(Issue::from).collect();
+    match (issues.is_empty(), parser.unsupported) {
         (false, Some(unsupported)) => {
-            return Err(ConfigError::Invalid(parser.errors).followed_by(unsupported));
+            return Err(ConfigError::Invalid(issues).followed_by(unsupported));
         }
-        (false, None) => return Err(ConfigError::Invalid(parser.errors)),
+        (false, None) => return Err(ConfigError::Invalid(issues)),
         (true, Some(unsupported)) => return Err(unsupported),
         (true, None) => {}
     }

@@ -44,12 +44,15 @@ impl ConfigEntityName {
     fn parse(text: &str) -> Option<Self> {
         let name = text.to_lowercase();
         let (domain, object) = name.split_once('.')?;
-        (!name.contains("__") && valid_slug(domain) && valid_slug(object)).then_some(Self(name))
+        (is_config_id_segment(domain) && is_config_id_segment(object)).then_some(Self(name))
     }
 }
 
-fn valid_slug(text: &str) -> bool {
+/// Check the original domain or object ID of a configured entity without normalization.
+/// Python decimal digits are allowed. Underscores must be single and interior.
+pub fn is_config_id_segment(text: &str) -> bool {
     !text.is_empty()
+        && !text.contains("__")
         && !text.starts_with('_')
         && !text.ends_with('_')
         && text

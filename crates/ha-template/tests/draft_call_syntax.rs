@@ -2,6 +2,10 @@
 
 use ha_template::{validate_draft, DraftValidationError};
 
+mod support;
+
+use support::assert_escaping_compiler_error;
+
 const INVALID_CALL: &str =
     "invalid template (TemplateSyntaxError: invalid syntax for function call expression)";
 
@@ -98,13 +102,12 @@ fn call_syntax_does_not_change_filter_short_circuiting_or_scan_literal_text() {
 
 fn assert_repeated_keywords<const N: usize>(cases: [(&str, &str); N]) {
     // These reach the stock compiler and raise Python SyntaxError after Jinja parses them.
-    assert_eq!(
-        cases.map(|(source, _)| validate_draft(source)),
-        cases.map(|(_, name)| Err(DraftValidationError::Invalid(format!(
-            "invalid template (SyntaxError: keyword argument repeated: {name})"
-        )))),
-        "{cases:?}"
-    );
+    for (source, name) in cases {
+        assert_escaping_compiler_error(
+            source,
+            &format!("invalid template (SyntaxError: keyword argument repeated: {name})"),
+        );
+    }
 }
 
 #[test]

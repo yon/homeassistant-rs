@@ -42,7 +42,7 @@ pub fn boolean(input: &DraftInput) -> Result<bool, String> {
 }
 
 /// Try a boolean first, then check template syntax without rendering it.
-/// If both alternatives reject, stock reports the first alternative's diagnostic.
+/// A recoverable template rejection leaves the boolean diagnostic in place.
 pub fn boolean_or_template(input: &DraftInput) -> Result<BooleanOrTemplate, DraftValidationError> {
     let error = match boolean(input) {
         Ok(value) => return Ok(BooleanOrTemplate::Literal(value)),
@@ -51,7 +51,9 @@ pub fn boolean_or_template(input: &DraftInput) -> Result<BooleanOrTemplate, Draf
     match template(input) {
         Ok(source) => Ok(BooleanOrTemplate::Template(source)),
         Err(DraftValidationError::Invalid(_)) => Err(DraftValidationError::Invalid(error)),
-        Err(other) => Err(other),
+        Err(error @ (DraftValidationError::Compiler(_) | DraftValidationError::Unsupported(_))) => {
+            Err(error)
+        }
     }
 }
 

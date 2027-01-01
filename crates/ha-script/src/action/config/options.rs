@@ -75,7 +75,9 @@ fn enabled(
     match scalar::boolean_or_template(input) {
         Ok(BooleanOrTemplate::Literal(value)) => Ok(CheckedOption::Enabled(value)),
         Ok(BooleanOrTemplate::Template(source)) => Ok(CheckedOption::EnabledTemplate(source)),
-        Err(DraftValidationError::Invalid(message)) => Err(invalid(path(), &message, None)),
+        Err(DraftValidationError::Invalid(message) | DraftValidationError::Compiler(message)) => {
+            Err(invalid(path(), &message, None))
+        }
         Err(DraftValidationError::Unsupported(feature)) => Err(ConfigError::Unsupported {
             path: path(),
             feature,

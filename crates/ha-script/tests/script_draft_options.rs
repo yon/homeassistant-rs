@@ -273,3 +273,62 @@ fn script_action_suggests_alias_but_not_the_removed_note_field() {
         ]),
     );
 }
+
+#[test]
+fn script_if_enabled_keeps_the_compiler_error_at_its_field() {
+    assert_issues(
+        r#"[{"if":{"condition":"state","entity_id":"light.a","state":"on"},
+             "then":[],"enabled":"{{ check(flag=1, flag=2) }}"}]"#,
+        &json!([issue(
+            "enabled",
+            None,
+            "invalid template (SyntaxError: keyword argument repeated: flag)"
+        )]),
+    );
+}
+
+#[test]
+fn dynamic_service_names_cannot_replace_compiler_errors_with_a_format_error() {
+    let fields = ["action", "service_template"];
+    let actual = fields.map(|field| {
+        let input = json!([{(field): "{{ check(flag=1, flag=2) }}"}]);
+        match draft(&input.to_string()) {
+            Err(ConfigError::Invalid(issues)) => Ok(json!(issues)),
+            result => Err(format!(
+                "expected a compiler diagnostic for {field}: {result:?}"
+            )),
+        }
+    });
+    assert_eq!(
+        actual,
+        fields.map(|field| Ok(json!([issue(
+            field,
+            None,
+            "invalid template (SyntaxError: keyword argument repeated: flag)"
+        )])))
+    );
+}
+
+#[test]
+fn a_legacy_service_compiler_diagnostic_uses_the_field_as_written() {
+    assert_issues(
+        r#"[{"service":"{{ check(flag=1, flag=2) }}"}]"#,
+        &json!([issue(
+            "service",
+            None,
+            "invalid template (SyntaxError: keyword argument repeated: flag)"
+        )]),
+    );
+}
+
+#[test]
+fn recoverable_legacy_service_syntax_keeps_the_renamed_format_diagnostic() {
+    assert_issues(
+        r#"[{"service":"{{ bad + }}"}]"#,
+        &json!([issue(
+            "action",
+            None,
+            "Service {{ bad + }} does not match format <domain>.<name>"
+        )]),
+    );
+}

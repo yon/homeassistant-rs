@@ -2,6 +2,10 @@
 
 use ha_template::{validate_draft, DraftValidationError};
 
+mod support;
+
+use support::assert_escaping_compiler_error;
+
 const ILLEGAL_UNICODE: &str = "invalid template (TemplateSyntaxError: illegal Unicode character)";
 const REPEATED_KEYWORD: &str = "invalid template (SyntaxError: keyword argument repeated: x)";
 
@@ -40,13 +44,13 @@ fn unselected_branches_and_operands_still_lex_every_string_token() {
 
 #[test]
 fn decoded_unicode_changes_which_logical_operand_is_compiled() {
+    assert_escaping_compiler_error(
+        r#"{{ ("\U00000061" == "a") and f(x=1,x=2) }}"#,
+        REPEATED_KEYWORD,
+    );
     assert_eq!(
-        [
-            r#"{{ ("\U00000061" == "a") and f(x=1,x=2) }}"#,
-            r#"{{ ("\U00000061" == "a") or f(x=1,x=2) }}"#,
-        ]
-        .map(validate_draft),
-        [invalid(REPEATED_KEYWORD), Ok(())],
+        validate_draft(r#"{{ ("\U00000061" == "a") or f(x=1,x=2) }}"#),
+        Ok(()),
     );
 }
 
@@ -68,18 +72,12 @@ fn adjacent_string_tokens_all_contribute_to_the_folded_value() {
 
 #[test]
 fn bell_escape_and_hex_escape_supply_the_same_constant() {
-    assert_eq!(
-        validate_draft(r"{{ ('\a' == '\x07') and f(x=1,x=2) }}"),
-        invalid(REPEATED_KEYWORD)
-    );
+    assert_escaping_compiler_error(r"{{ ('\a' == '\x07') and f(x=1,x=2) }}", REPEATED_KEYWORD);
 }
 
 #[test]
 fn escaped_slash_preserves_its_backslash_in_a_constant() {
-    assert_eq!(
-        validate_draft(r"{{ ('\/' == '/') or f(x=1,x=2) }}"),
-        invalid(REPEATED_KEYWORD)
-    );
+    assert_escaping_compiler_error(r"{{ ('\/' == '/') or f(x=1,x=2) }}", REPEATED_KEYWORD);
 }
 
 #[test]

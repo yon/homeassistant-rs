@@ -10,14 +10,18 @@ mod catalog;
 mod constant;
 mod keywords;
 mod number;
+mod source_grammar;
 pub(crate) mod string;
 mod syntax;
 
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum DraftValidationError {
-    /// The stock template compiler diagnoses this input.
+    /// Stock rejects the template and can try another schema alternative.
     #[error("{0}")]
     Invalid(String),
+    /// A stock compiler failure that escapes schema alternatives.
+    #[error("{0}")]
+    Compiler(String),
     /// The Rust draft validator cannot establish this form or diagnostic.
     #[error("{0}")]
     Unsupported(String),
@@ -68,7 +72,7 @@ pub(crate) fn validate_draft(
     if let Some(StringIssue::Stock(issue) | StringIssue::Lexer(issue)) = string_issue {
         return Err(issue);
     }
-    // The public draft entry bounds syntax before parsing. Check call grammar
+    // The public draft entry bounds syntax before parsing. Check source grammar
     // on the whole AST before compiler checks can skip a branch.
     let constants = constant::Constants {
         source: parsed.source,
@@ -185,6 +189,9 @@ impl Walk<'_> {
                 frame.expression(&node.filter)
             }
             Stmt::ForLoop(node) => {
+                if matches!(self.frame, Frame::CallSyntax) {
+                    source_grammar::loop_target(self.constants.source, &node.target)?;
+                }
                 self.expression(&node.iter)?;
                 // Loops create fresh compiler frames even inside an if.
                 let frame = self.with_frame(Frame::Required).compiler_scope(false);
@@ -300,6 +307,9 @@ impl Walk<'_> {
             Expr::Test(node) => {
                 self.reference(Namespace::Test, node.name)?;
                 self.expression(&node.expr)?;
+                if matches!(self.frame, Frame::CallSyntax) {
+                    source_grammar::test_tail(self.constants.source, node)?;
+                }
                 self.arguments(&node.args, None, || {
                     self.filter_is_emitted(Some(&node.expr), &node.args)
                 })

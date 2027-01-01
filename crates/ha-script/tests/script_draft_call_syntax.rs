@@ -11,13 +11,17 @@ fn script(input: &str) -> Result<NormalizedScript, ConfigError> {
 }
 
 fn assert_invalid_call(input: &str, path: &Value) {
-    let error = script(input).expect_err("expected an invalid call in the script draft");
+    assert_script_diagnostic(input, path, INVALID_CALL);
+}
+
+fn assert_script_diagnostic(input: &str, path: &Value, message: &str) {
+    let error = script(input).expect_err("expected a diagnostic in the script draft");
     let ConfigError::Invalid(issues) = error else {
         panic!("expected script diagnostics for {input}, got {error:?}");
     };
     assert_eq!(
         json!(issues),
-        json!([{"path": path, "message": INVALID_CALL, "code": null}])
+        json!([{"path": path, "message": message, "code": null}])
     );
 }
 
@@ -115,4 +119,36 @@ fn a_nested_unverified_string_value_is_unsupported_at_its_own_field() {
         json!([0, "else", 0, "if", 0, "value_template"])
     );
     assert!(!feature.is_empty());
+}
+
+#[test]
+fn a_compiler_error_in_an_if_branch_points_to_the_original_condition_selector() {
+    let input = r#"[{"if":{"condition":"state","entity_id":"light.a","state":"on"},
+                     "then":[{"condition":"state","entity_id":"light.a","state":"on"},
+                             {"condition":"{{ \"\\x61\" == \"a\" and probe(limit=1, limit=2) }}"}]}]"#;
+    assert_script_diagnostic(
+        input,
+        &json!([0, "then", 1, "condition"]),
+        "invalid template (SyntaxError: keyword argument repeated: limit)",
+    );
+}
+
+#[test]
+fn an_unverified_condition_selector_does_not_disappear_behind_a_script_error() {
+    let input = r#"[{"if":{"condition":"state","entity_id":"light.a","state":"on"},
+                     "then":[{"condition":"{% include source %}"}],"alias":null}]"#;
+    let error = script(input).unwrap_err();
+    let ConfigError::PartialInvalid {
+        issues,
+        unsupported,
+    } = error
+    else {
+        panic!("expected the alias error and an incomplete validation, got {error:?}");
+    };
+    assert_eq!(
+        json!(issues),
+        json!([{"path":[0,"alias"], "code":null, "message":"string value is None"}])
+    );
+    assert_eq!(json!(unsupported.path), json!([0, "then", 0, "condition"]));
+    assert!(!unsupported.feature.is_empty());
 }

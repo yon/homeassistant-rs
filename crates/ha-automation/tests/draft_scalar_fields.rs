@@ -132,3 +132,24 @@ fn condition_removes_text_notes_but_rejects_other_note_values() {
         json!([{"path":["note"], "code":"extra_keys_not_allowed", "message":"not a valid option"}]),
     );
 }
+
+#[test]
+fn condition_enabled_reports_the_compiler_error_instead_of_the_boolean_error() {
+    let input = r#"{"condition":"state","entity_id":"light.a","state":"on",
+                   "enabled":"{{ check(flag=1, flag=2) }}"}"#;
+    assert_eq!(
+        diagnostic(input),
+        json!([{"path":["enabled"], "code":null,
+            "message":"invalid template (SyntaxError: keyword argument repeated: flag)"}]),
+    );
+}
+
+#[test]
+fn custom_condition_options_cannot_replace_a_compiler_error_with_an_unknown_condition() {
+    let input = r#"{"condition":"demo.check","enabled":"{{ check(flag=1, flag=2) }}"}"#;
+    assert_eq!(
+        diagnostic(input),
+        json!([{"path":["enabled"], "code":null,
+            "message":"invalid template (SyntaxError: keyword argument repeated: flag)"}]),
+    );
+}

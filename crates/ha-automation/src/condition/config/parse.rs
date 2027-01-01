@@ -12,8 +12,27 @@ const CONDITIONS: &str = "conditions";
 const OPTIONS: [&str; 3] = ["alias", "enabled", "note"];
 
 pub(super) struct Parser {
-    pub(super) errors: Vec<Issue>,
+    pub(super) errors: Vec<Diagnostic>,
     pub(super) unsupported: Option<ConfigError>,
+}
+
+pub(super) enum Diagnostic {
+    Schema(Issue),
+    Compiler(Issue),
+}
+
+impl Diagnostic {
+    fn is_compiler(&self) -> bool {
+        matches!(self, Self::Compiler(_))
+    }
+}
+
+impl From<Diagnostic> for Issue {
+    fn from(diagnostic: Diagnostic) -> Self {
+        match diagnostic {
+            Diagnostic::Schema(issue) | Diagnostic::Compiler(issue) => issue,
+        }
+    }
 }
 
 fn key(path: &[PathPart], name: &str) -> Vec<PathPart> {
@@ -31,11 +50,11 @@ impl Parser {
     }
 
     fn issue(&mut self, path: &[PathPart], message: impl Into<String>, code: Option<IssueCode>) {
-        self.errors.push(Issue {
+        self.errors.push(Diagnostic::Schema(Issue {
             path: path.to_vec(),
             message: message.into(),
             code,
-        });
+        }));
     }
 
     fn unsupported(&mut self, path: &[PathPart], feature: impl Into<String>) {
@@ -71,11 +90,11 @@ impl Parser {
             if allowed.contains(&name.as_str()) {
                 visit(self, name, value, &at);
             } else if name != "note" || !value.is_string() {
-                self.errors.push(Issue::extra_key(
+                self.errors.push(Diagnostic::Schema(Issue::extra_key(
                     path,
                     name,
                     allowed.iter().chain(&OPTIONS).copied(),
-                ));
+                )));
             }
         }
         for &name in required.iter().filter(|&&name| !map.contains_key(name)) {
@@ -109,6 +128,14 @@ impl Parser {
             Ok(source) => Some(source),
             Err(DraftValidationError::Invalid(message)) => {
                 self.issue(path, message, None);
+                None
+            }
+            Err(DraftValidationError::Compiler(message)) => {
+                self.errors.push(Diagnostic::Compiler(Issue {
+                    path: path.to_vec(),
+                    message,
+                    code: None,
+                }));
                 None
             }
             Err(DraftValidationError::Unsupported(feature)) => {
@@ -175,13 +202,9 @@ impl Parser {
     ) -> Option<Checked> {
         let Some(map) = input.as_object() else {
             if !action && input.as_str().is_some_and(dynamic) {
-                match checked_template(input) {
-                    Ok(source) => return Some(Checked::bare_template(source)),
-                    Err(DraftValidationError::Unsupported(feature)) => {
-                        self.unsupported(path, feature);
-                        return None;
-                    }
-                    Err(DraftValidationError::Invalid(_)) => {}
+                let result = checked_template(input);
+                if !matches!(result, Err(DraftValidationError::Invalid(_))) {
+                    return self.scalar_result(result, path).map(Checked::bare_template);
                 }
             }
             self.issue(path, "Expected a dictionary", None);
@@ -240,8 +263,8 @@ impl Parser {
                 if action && dynamic(name) {
                     let mut local = Self::new();
                     let template = local.template_condition(map, path, CONDITION);
-                    if local.errors.is_empty() {
-                        // An unimplemented template cannot be certified as custom.
+                    // Only ordinary schema errors permit the custom alternative.
+                    if local.errors.is_empty() || local.errors.iter().any(Diagnostic::is_compiler) {
                         self.absorb(local);
                         return template;
                     }
@@ -292,9 +315,12 @@ impl Parser {
     ) -> Option<Checked> {
         let checkpoint = self.errors.len();
         let options = self.options(map, path);
-        if self.errors.len() != checkpoint {
-            self.errors.truncate(checkpoint);
-            self.unexpected(path, selector);
+        let option_errors = &self.errors[checkpoint..];
+        if !option_errors.is_empty() {
+            if !option_errors.iter().any(Diagnostic::is_compiler) {
+                self.errors.truncate(checkpoint);
+                self.unexpected(path, selector);
+            }
             return None;
         }
         Some(Checked {
@@ -341,6 +367,12 @@ impl Parser {
         if map.contains_key("for") {
             if has_attribute {
                 self.issue(path, "Cannot use 'for' with an attribute", None);
+            } else if state.as_ref().is_some_and(has_helper_reference) {
+                self.issue(
+                    path,
+                    "Cannot use 'for' with a state referencing an entity",
+                    None,
+                );
             } else {
                 self.unsupported(&key(path, "for"), "state duration projection");
             }
@@ -416,6 +448,25 @@ impl Parser {
             self.issue(path, "expected str", Some(IssueCode::Type));
         }
         None
+    }
+}
+
+fn has_helper_reference(state: &StateMatch) -> bool {
+    fn is_helper_reference(text: &str) -> bool {
+        // Stock's end anchor also matches before one final newline.
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let Some((domain, object)) = text.split_once('.') else {
+            return false;
+        };
+        matches!(
+            domain,
+            "input_select" | "input_text" | "input_number" | "input_boolean" | "input_datetime"
+        ) && ha_core::entity_config::is_config_id_segment(object)
+    }
+
+    match state {
+        StateMatch::Single(value) => is_helper_reference(value),
+        StateMatch::List(values) => values.iter().any(|value| is_helper_reference(value)),
     }
 }
 

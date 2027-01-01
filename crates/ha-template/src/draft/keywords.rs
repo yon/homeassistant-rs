@@ -35,7 +35,7 @@ pub(super) fn check(
                     "unverified compiler folding of repeated keyword arguments".into(),
                 ));
             }
-            return Err(DraftValidationError::Invalid(format!(
+            return Err(DraftValidationError::Compiler(format!(
                 "invalid template (SyntaxError: keyword argument repeated: {name})"
             )));
         }
