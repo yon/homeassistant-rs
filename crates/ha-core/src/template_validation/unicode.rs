@@ -13,14 +13,15 @@ const DECIMAL_ZEROES: &[u32] = &[
     0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
 ];
 
-pub(super) fn decimal_digit(ch: char) -> Option<char> {
+pub(crate) fn decimal_digit(ch: char) -> Option<char> {
     let code = u32::from(ch);
     let index = DECIMAL_ZEROES.partition_point(|&zero| zero <= code);
     let digit = code - DECIMAL_ZEROES.get(index.checked_sub(1)?)?;
     (digit < 10).then(|| char::from(b'0' + digit as u8))
 }
 
-pub(super) fn python_whitespace(ch: char) -> bool {
+/// Match stock Python's `str.isspace()` for a single character.
+pub fn python_whitespace(ch: char) -> bool {
     ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}')
 }
 

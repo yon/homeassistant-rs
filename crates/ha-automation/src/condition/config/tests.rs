@@ -1,6 +1,11 @@
 use super::*;
 use serde_json::json;
 
+// For fixtures whose assertions do not depend on object key order.
+fn draft(input: &Value) -> DraftInput {
+    DraftInput::from_json(&input.to_string()).unwrap()
+}
+
 // Reduced from the pinned test_condition_shorthand groups.
 fn state() -> Value {
     json!({"condition":"state","entity_id":"light.a","state":"on"})
@@ -12,10 +17,10 @@ fn missing_state() -> Value {
     json!({"condition":"state","entity_id":"light.a"})
 }
 fn report(schema: Schema, input: Value) -> Value {
-    json!(normalize(schema, &input).unwrap())
+    json!(normalize(schema, &draft(&input)).unwrap())
 }
 fn errors(schema: Schema, input: Value) -> Vec<Value> {
-    let Err(ConfigError::Invalid(issues)) = normalize(schema, &input) else {
+    let Err(ConfigError::Invalid(issues)) = normalize(schema, &draft(&input)) else {
         panic!("expected validation errors for {input}");
     };
     issues.into_iter().map(|issue| json!(issue)).collect()
@@ -110,16 +115,21 @@ fn invalid_singleton_uses_source_keys_without_an_invented_index() {
 }
 
 #[test]
-fn ambiguous_keys_do_not_hide_child_errors() {
-    let errors = errors(
+fn competing_shorthand_key_and_child_error_follow_source_order() {
+    // The pinned invalid_and_with_or case, plus its opposite key order.
+    let child = required(json!([0, "and", 0, "state"]));
+    let extra =
+        json!({"path":[0,"or"],"message":"not a valid option","code":"extra_keys_not_allowed"});
+    assert_ordered_source_issues(
         Schema::Conditions,
-        json!([{"and":[missing_state()],"or":[state()]}]),
+        r#"[{"or":[{"condition":"state","entity_id":"light.a","state":"on"}],"and":[{"condition":"state","entity_id":"light.a"}]}]"#,
+        vec![extra.clone(), child.clone()],
     );
-    assert_eq!(errors.len(), 2);
-    assert!(errors.contains(
-        &json!({"path":[0,"or"],"message":"not a valid option","code":"extra_keys_not_allowed"})
-    ));
-    assert!(errors.contains(&required(json!([0, "and", 0, "state"]))));
+    assert_ordered_source_issues(
+        Schema::Conditions,
+        r#"[{"and":[{"condition":"state","entity_id":"light.a"}],"or":[{"condition":"state","entity_id":"light.a","state":"on"}]}]"#,
+        vec![child, extra],
+    );
 }
 
 #[test]
@@ -207,7 +217,8 @@ fn condition_list_owns_the_form_and_reports_competing_or_at_the_source_path() {
     // Add a competing `or` to the pinned list shorthand.
     let input = json!([{"or":[],"condition":[state()]}]);
     let prefix = [PathPart::Key("if".into()), PathPart::Index(2)];
-    let Err(ConfigError::Invalid(issues)) = normalize_at(Schema::Conditions, &input, &prefix)
+    let Err(ConfigError::Invalid(issues)) =
+        normalize_at(Schema::Conditions, &draft(&input), &prefix)
     else {
         panic!("expected a diagnostic for the competing shorthand key");
     };
@@ -228,7 +239,7 @@ fn excluded_builtin_conditions_are_not_accepted_as_custom_children() {
         json!({"condition":"trigger","id":"fixture_trigger"}),
     ] {
         let input = json!({"or":leaf});
-        let result = normalize(Schema::Conditions, &input);
+        let result = normalize(Schema::Conditions, &draft(&input));
         assert!(
             matches!(&result, Err(ConfigError::Unsupported { path, .. }) if json!(path) == json!(["or"])),
             "{input}: {result:?}"
@@ -242,23 +253,24 @@ fn timed_state_reports_unsupported_at_its_for_field() {
     let mut timed = state();
     timed["for"] = json!("00:00:01");
     let input = json!({"not":timed});
-    let result = normalize(Schema::Conditions, &input);
+    let result = normalize(Schema::Conditions, &draft(&input));
     assert!(
         matches!(&result, Err(ConfigError::Unsupported { path, .. }) if json!(path) == json!(["not","for"])),
         "{result:?}"
     );
 }
 
-// Supplemental probes against the stock condition schemas. Compare complete
-// diagnostics by source owner, independent of traversal order.
-fn assert_source_issues(schema: Schema, input: Value, mut expected: Vec<Value>) {
-    let result = normalize(schema, &input);
+// Supplemental stock probes compare complete diagnostic arrays in emitted order.
+fn assert_source_issues(schema: Schema, input: Value, expected: Vec<Value>) {
+    assert_ordered_source_issues(schema, &input.to_string(), expected);
+}
+
+fn assert_ordered_source_issues(schema: Schema, input: &str, expected: Vec<Value>) {
+    let result = normalize(schema, &DraftInput::from_json(input).unwrap());
     let Err(ConfigError::Invalid(issues)) = result else {
         panic!("expected source diagnostics for {input}, got {result:?}");
     };
-    let mut actual: Vec<_> = issues.into_iter().map(|issue| json!(issue)).collect();
-    actual.sort_by_cached_key(Value::to_string);
-    expected.sort_by_cached_key(Value::to_string);
+    let actual: Vec<_> = issues.into_iter().map(|issue| json!(issue)).collect();
     assert_eq!(actual, expected, "{input}");
 }
 
@@ -279,6 +291,61 @@ fn state_keeps_ordered_entity_and_lowercase_registry_references() {
         json!({"value":{"condition":"state","entity_id":["light.room_a",registry],
             "state":"on","match":"any"},"templates":[]})
     );
+}
+
+#[test]
+fn state_draft_keeps_unicode_decimal_digits_without_widening_runtime_ids() {
+    // Stock allows Unicode decimal digits in both parts of a draft reference.
+    let input = json!({"condition":"state",
+        "entity_id":["Light.Hall_1","Light.Room١","sensor٢.kitchen२"], "state":"on"});
+    for id in ["light.room١", "sensor٢.kitchen२"] {
+        assert!(id.parse::<ha_core::EntityId>().is_err(), "{id}");
+    }
+    let expected = json!({"value":{"condition":"state",
+        "entity_id":["light.hall_1","light.room١","sensor٢.kitchen२"],
+        "state":"on","match":"all"},"templates":[]});
+    assert_eq!(
+        normalize(Schema::Condition, &draft(&input)).map(|checked| json!(checked)),
+        Ok(expected)
+    );
+}
+
+#[test]
+fn state_draft_rejects_numeric_characters_that_are_not_decimal_digits() {
+    let input = json!({"condition":"state","entity_id":["light.room²"],"state":"on"});
+    assert_eq!(
+        errors(Schema::Condition, input),
+        vec![invalid_entity_reference("light.room²")]
+    );
+}
+
+#[test]
+fn state_registry_list_member_keeps_one_terminal_newline() {
+    let registry = format!("{}\n", "a0".repeat(16));
+    let input = json!({"condition":"state","entity_id":["Light.Hall_1",registry],"state":"on"});
+    let expected = json!({"value":{"condition":"state","entity_id":["light.hall_1",registry],
+        "state":"on","match":"all"},"templates":[]});
+    assert_eq!(
+        normalize(Schema::Condition, &draft(&input)).map(|checked| json!(checked)),
+        Ok(expected)
+    );
+}
+
+#[test]
+fn state_entity_list_does_not_trim_member_line_endings() {
+    let registry = "a0".repeat(16);
+    for id in [
+        format!("{registry}\n\n"),
+        format!("{registry}\r\n"),
+        format!("{}\n", registry.to_uppercase()),
+        "light.room_1\n".into(),
+    ] {
+        let input = json!({"condition":"state","entity_id":[id],"state":"on"});
+        assert_eq!(
+            errors(Schema::Condition, input),
+            vec![invalid_entity_reference(&id)]
+        );
+    }
 }
 
 #[test]
@@ -329,6 +396,19 @@ fn state_entity_list_reports_nonstring_member_with_stock_display_at_the_field() 
 }
 
 #[test]
+fn nested_state_entity_list_displays_first_invalid_object_at_the_field() {
+    let input = json!([{"not":{"condition":"state",
+        "entity_id":["light.hall_1",{"a":[true,null],"z":false},"also-invalid"],"state":"on"}}]);
+    assert_eq!(
+        errors(Schema::Conditions, input),
+        vec![json!({
+            "path":[0,"not","entity_id"],"code":null,
+            "message":"Entity {'a': [True, None], 'z': False} is neither a valid entity ID nor a valid UUID"
+        })]
+    );
+}
+
+#[test]
 fn nested_state_list_member_keeps_index_and_type_diagnostic() {
     let input = json!([{"not":{"condition":"state","entity_id":"light.a","state":["on",3]}}]);
     assert_source_issues(
@@ -348,16 +428,16 @@ fn invalid_state_fields() -> Vec<Value> {
 
 #[test]
 fn state_reports_entity_match_and_attribute_errors_at_their_own_fields() {
-    let input = json!({"condition":"state","entity_id":"light.room__a","state":"on",
-        "match":"either","attribute":9});
-    assert_source_issues(Schema::Condition, input, invalid_state_fields());
+    let input = r#"{"condition":"state","entity_id":"light.room__a","state":"on",
+        "match":"either","attribute":9}"#;
+    assert_ordered_source_issues(Schema::Condition, input, invalid_state_fields());
 }
 
 #[test]
 fn invalid_attribute_does_not_mask_field_errors_with_unsupported_state() {
-    let input = json!({"condition":"state","entity_id":"light.room__a","state":["on",3],
-        "match":"either","attribute":9});
-    assert_source_issues(Schema::Condition, input, invalid_state_fields());
+    let input = r#"{"condition":"state","entity_id":"light.room__a","state":["on",3],
+        "match":"either","attribute":9}"#;
+    assert_ordered_source_issues(Schema::Condition, input, invalid_state_fields());
 }
 
 fn numeric_child() -> Value {
@@ -392,9 +472,148 @@ fn unsupported_numeric_child_does_not_hide_invalid_state_sibling() {
 #[test]
 fn clean_parent_still_reports_unsupported_numeric_child_at_its_source() {
     let input = json!([{"and":[numeric_child()]}]);
-    let actual = normalize(Schema::Conditions, &input);
+    let actual = normalize(Schema::Conditions, &draft(&input));
     assert!(
         matches!(&actual, Err(ConfigError::Unsupported { path, .. }) if json!(path) == json!([0,"and",0])),
         "{actual:?}"
+    );
+}
+
+#[test]
+fn reordered_state_fields_reorder_the_complete_diagnostic_array() {
+    // Exercise both key orders on the same invalid fields.
+    let entity = invalid_entity_reference("bogus");
+    let mode = json!({"path":["match"],"code":"no_match","message":"expected 'all' or 'any'"});
+    let attribute = json!({"path":["attribute"],"code":"type","message":"expected str"});
+    assert_ordered_source_issues(
+        Schema::Condition,
+        r#"{"condition":"state","entity_id":"bogus","match":"either","attribute":9,"state":"on"}"#,
+        vec![entity.clone(), mode.clone(), attribute.clone()],
+    );
+    assert_ordered_source_issues(
+        Schema::Condition,
+        r#"{"condition":"state","attribute":9,"match":"either","entity_id":"bogus","state":"on"}"#,
+        vec![attribute, mode, entity],
+    );
+}
+
+#[test]
+fn state_member_error_keeps_its_index_and_precedes_later_fields() {
+    assert_ordered_source_issues(
+        Schema::Condition,
+        r#"{"condition":"state","state":["on",3],"match":"either","entity_id":"bogus"}"#,
+        vec![
+            json!({"path":["state",1],"code":"type","message":"expected str"}),
+            json!({"path":["match"],"code":"no_match","message":"expected 'all' or 'any'"}),
+            invalid_entity_reference("bogus"),
+        ],
+    );
+}
+
+#[test]
+fn state_reports_invalid_and_missing_fields_before_the_attribute_duration_rule() {
+    assert_ordered_source_issues(
+        Schema::Condition,
+        r#"{"condition":"state","attribute":9,"for":1,"match":"either"}"#,
+        vec![
+            json!({"path":["attribute"],"code":"type","message":"expected str"}),
+            json!({"path":["match"],"code":"no_match","message":"expected 'all' or 'any'"}),
+            required(json!(["entity_id"])),
+            required(json!(["state"])),
+        ],
+    );
+}
+
+#[test]
+fn malformed_state_duration_is_reported_at_for_before_the_attribute_rule() {
+    let input = json!({"condition":"state","entity_id":"light.a","state":"on",
+        "attribute":"color","for":"nonsense"});
+    assert_source_issues(
+        Schema::Condition,
+        input,
+        vec![json!({"path":["for"],"code":null,
+            "message":"offset nonsense should be format 'HH:MM', 'HH:MM:SS' or 'HH:MM:SS.F'"})],
+    );
+}
+
+#[test]
+fn valid_state_fields_reach_the_attribute_duration_rule() {
+    let input = json!({"condition":"state","entity_id":"light.a","state":"on",
+        "attribute":"color","for":1});
+    assert_source_issues(
+        Schema::Condition,
+        input,
+        vec![json!({"path":[],"code":null,"message":"Cannot use 'for' with an attribute"})],
+    );
+}
+
+fn expected_dictionary(path: Value) -> Value {
+    json!({"path":path,"code":null,"message":"Expected a dictionary"})
+}
+
+#[test]
+fn malformed_template_shorthand_does_not_inherit_unsupported_sibling_state() {
+    let malformed = json!("{{ bad");
+    assert_source_issues(
+        Schema::Condition,
+        malformed.clone(),
+        vec![expected_dictionary(json!([]))],
+    );
+    assert_source_issues(
+        Schema::Conditions,
+        json!([malformed, numeric_child()]),
+        vec![expected_dictionary(json!([0]))],
+    );
+    assert_source_issues(
+        Schema::Conditions,
+        json!([numeric_child(), malformed]),
+        vec![expected_dictionary(json!([1]))],
+    );
+}
+
+#[test]
+fn template_shorthand_with_unknown_filter_keeps_its_nested_dictionary_error() {
+    assert_source_issues(
+        Schema::Condition,
+        json!({"and":[numeric_child(),"{{ 1 | arch_review_missing }}"]}),
+        vec![expected_dictionary(json!(["and", 1]))],
+    );
+}
+
+#[test]
+fn condition_action_tries_valid_template_shorthand_before_the_custom_alternative() {
+    let source = "{{ value }}";
+    assert_eq!(
+        report(Schema::ConditionAction, json!({"condition":source})),
+        json!({"value":{"condition":"template","value_template":source},
+            "templates":[{"path":["value_template"],"source":source}]})
+    );
+}
+
+#[test]
+fn condition_action_falls_back_to_opaque_custom_data_when_shorthand_has_an_extra_key() {
+    let input = json!({"condition":"{{ value }}","other":1});
+    assert_eq!(
+        report(Schema::ConditionAction, input.clone()),
+        json!({"value":input,"templates":[]})
+    );
+}
+
+#[test]
+fn condition_action_falls_back_without_marking_rejected_shorthand_as_a_template() {
+    let input = json!({"condition":"{{ 1 | arch_review_missing }}"});
+    assert_eq!(
+        report(Schema::ConditionAction, input.clone()),
+        json!({"value":input,"templates":[]})
+    );
+}
+
+#[test]
+fn explicit_template_condition_action_keeps_its_own_template_error() {
+    assert_source_issues(
+        Schema::ConditionAction,
+        json!({"condition":"template","value_template":"{{ 1 | arch_review_missing }}"}),
+        vec![json!({"path":["value_template"],"code":null,
+            "message":"invalid template (TemplateAssertionError: No filter named 'arch_review_missing'.)"})],
     );
 }

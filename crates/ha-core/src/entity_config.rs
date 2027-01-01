@@ -1,8 +1,10 @@
 //! Typed inputs for Home Assistant's entity configuration validators.
 
-use crate::EntityId;
+use crate::draft_input::{DraftInput, DraftKind};
+use crate::template_validation::{
+    decimal_digit, python_float_text, python_whitespace, write_python_quoted,
+};
 use serde::Serialize;
-use serde_json::Value;
 use thiserror::Error;
 
 /// Opaque registry identifier validated by [`entity_id_or_uuid`].
@@ -15,20 +17,44 @@ use thiserror::Error;
 #[serde(transparent)]
 pub struct RegistryEntryId(String);
 
+/// A checked draft reference, with no claim that it resolves at runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct EntityReference(Reference);
+
+impl EntityReference {
+    /// Whether this is a named entity ID rather than a registry entry ID.
+    pub fn is_entity_id(&self) -> bool {
+        matches!(self.0, Reference::Entity(_))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
-pub enum EntityReference {
-    Entity(EntityId),
+enum Reference {
+    Entity(ConfigEntityName),
     Registry(RegistryEntryId),
 }
 
-impl From<EntityReference> for String {
-    fn from(reference: EntityReference) -> Self {
-        match reference {
-            EntityReference::Entity(id) => id.to_string(),
-            EntityReference::Registry(id) => id.0,
-        }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+struct ConfigEntityName(String);
+
+impl ConfigEntityName {
+    fn parse(text: &str) -> Option<Self> {
+        let name = text.to_lowercase();
+        let (domain, object) = name.split_once('.')?;
+        (!name.contains("__") && valid_slug(domain) && valid_slug(object)).then_some(Self(name))
     }
+}
+
+fn valid_slug(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('_')
+        && !text.ends_with('_')
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch == '_' || decimal_digit(ch).is_some())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -43,48 +69,86 @@ pub enum InputError {
 
 /// Validate one reference without CSV trimming, case-folding a registry ID or
 /// resolving it against a running registry.
-pub fn entity_id_or_uuid(value: &Value) -> Result<EntityReference, InputError> {
-    let text = input_text(value);
-    if matches!(value, Value::String(_) | Value::Bool(_) | Value::Number(_)) {
-        let lower = text.to_lowercase();
-        // Stock applies the double-underscore restriction to the entire ID.
-        if !lower.contains("__") {
-            if let Ok(id) = lower.parse::<EntityId>() {
-                return Ok(EntityReference::Entity(id));
-            }
+pub fn entity_id_or_uuid(value: &DraftInput) -> Result<EntityReference, InputError> {
+    match value.kind() {
+        DraftKind::Number(number) => {
+            let text = number_text(number);
+            ConfigEntityName::parse(&text)
+                .map(|name| EntityReference(Reference::Entity(name)))
+                .ok_or(InputError::InvalidReference(text))
+        }
+        DraftKind::String(text) => parse_text(text),
+        other => {
+            let mut text = String::new();
+            write_repr(other, &mut text);
+            Err(InputError::InvalidReference(text))
         }
     }
-    if let Some(text) = value.as_str().filter(|text| {
-        text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    }) {
-        return Ok(EntityReference::Registry(RegistryEntryId(text.to_owned())));
+}
+
+fn parse_text(text: &str) -> Result<EntityReference, InputError> {
+    if let Some(name) = ConfigEntityName::parse(text) {
+        return Ok(EntityReference(Reference::Entity(name)));
     }
-    Err(InputError::InvalidReference(text.into_owned()))
+    // Stock's registry pattern ends at the string boundary or before one
+    // final LF. It returns the original string in either case.
+    let hex = text.strip_suffix('\n').unwrap_or(text);
+    if hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Ok(EntityReference(Reference::Registry(RegistryEntryId(
+            text.to_owned(),
+        ))));
+    }
+    Err(InputError::InvalidReference(text.into()))
 }
 
 /// Validate a list of references, reporting the first failure at the list owner.
-pub fn entity_ids_or_uuids(value: &Value) -> Result<Vec<EntityReference>, InputError> {
-    match value {
-        Value::Array(values) => values.iter().map(entity_id_or_uuid).collect(),
-        Value::Object(mapping) => mapping
-            .keys()
-            .map(|key| entity_id_or_uuid(&Value::String(key.clone())))
-            .collect(),
-        Value::String(csv) => csv
+pub fn entity_ids_or_uuids(value: &DraftInput) -> Result<Vec<EntityReference>, InputError> {
+    match value.kind() {
+        DraftKind::Array(values) => values.iter().map(entity_id_or_uuid).collect(),
+        DraftKind::Null => Err(InputError::NullList),
+        DraftKind::Object(mapping) => mapping.keys().map(|key| parse_text(key)).collect(),
+        DraftKind::String(csv) => csv
             .split(',')
-            .map(|id| entity_id_or_uuid(&Value::String(id.trim().into())))
+            .map(|id| parse_text(id.trim_matches(python_whitespace)))
             .collect(),
-        Value::Null => Err(InputError::NullList),
         _ => Err(InputError::NotIterable),
     }
 }
 
-fn input_text(value: &Value) -> std::borrow::Cow<'_, str> {
+fn number_text(number: &serde_json::Number) -> String {
+    match number.as_f64().filter(|_| number.is_f64()) {
+        Some(value) => python_float_text(value),
+        None => number.to_string(),
+    }
+}
+
+fn write_repr(value: DraftKind<'_>, text: &mut String) {
     match value {
-        Value::String(text) => text.as_str().into(),
-        Value::Null => "None".into(),
-        Value::Bool(true) => "True".into(),
-        Value::Bool(false) => "False".into(),
-        _ => value.to_string().into(),
+        DraftKind::Array(values) => {
+            text.push('[');
+            for (index, value) in values.iter().enumerate() {
+                if index != 0 {
+                    text.push_str(", ");
+                }
+                write_repr(value.kind(), text);
+            }
+            text.push(']');
+        }
+        DraftKind::Bool(value) => text.push_str(if value { "True" } else { "False" }),
+        DraftKind::Null => text.push_str("None"),
+        DraftKind::Number(value) => text.push_str(&number_text(value)),
+        DraftKind::Object(mapping) => {
+            text.push('{');
+            for (index, (key, value)) in mapping.iter().enumerate() {
+                if index != 0 {
+                    text.push_str(", ");
+                }
+                write_python_quoted(key, text);
+                text.push_str(": ");
+                write_repr(value.kind(), text);
+            }
+            text.push('}');
+        }
+        DraftKind::String(value) => write_python_quoted(value, text),
     }
 }

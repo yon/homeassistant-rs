@@ -1,12 +1,15 @@
 //! Checked configuration and diagnostics, before conversion to executable conditions.
 
+use ha_core::draft_input::{DraftInput, DraftObject};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 use thiserror::Error;
 
+mod budget;
 mod model;
 mod parse;
 
+pub use budget::check_draft_depth;
 use model::{projected_list, Checked};
 use parse::Parser;
 
@@ -139,9 +142,19 @@ pub struct TemplateSource {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Report {
-    pub value: Value,
+pub struct Report<T = Value> {
+    pub value: T,
     pub templates: Vec<TemplateSource>,
+}
+
+/// Ordered external projection of a checked draft, without an intermediate JSON map.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Projection {
+    Literal(Value),
+    Sequence(Vec<Projection>),
+    Object(DraftObject<Projection>),
+    Custom(DraftObject),
 }
 
 #[derive(Debug)]
@@ -154,41 +167,52 @@ enum CheckedInput {
 pub struct Normalized(CheckedInput);
 
 impl Normalized {
-    /// Project a checked condition to its external representation.
+    /// Project a checked condition for callers that compare JSON contents.
     pub fn report_at(&self, path: &[PathPart]) -> Report {
-        let mut report = Report {
-            value: Value::Null,
-            templates: Vec::new(),
+        let ordered = self.ordered_report_at(path);
+        Report {
+            value: serde_json::to_value(ordered.value).expect("a draft projection is JSON"),
+            templates: ordered.templates,
+        }
+    }
+
+    /// Project a checked condition for a caller that will serialize it directly.
+    pub fn ordered_report_at(&self, path: &[PathPart]) -> Report<Projection> {
+        let mut templates = Vec::new();
+        let value = match &self.0 {
+            CheckedInput::Single(condition) => condition.project(path, &mut templates),
+            CheckedInput::List(conditions) => projected_list(conditions, path, &mut templates),
         };
-        report.value = match &self.0 {
-            CheckedInput::Single(condition) => condition.project(path, &mut report),
-            CheckedInput::List(conditions) => projected_list(conditions, path, &mut report),
-        };
-        report
+        Report { value, templates }
     }
 }
 
 impl Serialize for Normalized {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.report_at(&[]).serialize(serializer)
+        self.ordered_report_at(&[]).serialize(serializer)
     }
 }
 
 /// Validate the supplied form without evaluating templates or conditions.
-pub fn normalize(schema: Schema, input: &Value) -> Result<Normalized, ConfigError> {
+pub fn normalize(schema: Schema, input: &DraftInput) -> Result<Normalized, ConfigError> {
     normalize_at(schema, input, &[])
 }
 
 /// Validate a condition nested inside a caller's configuration.
 pub fn normalize_at(
     schema: Schema,
-    input: &Value,
+    input: &DraftInput,
     path: &[PathPart],
 ) -> Result<Normalized, ConfigError> {
+    check_draft_depth(input, path)?;
     check(schema, input, path).map(Normalized)
 }
 
-fn check(schema: Schema, input: &Value, path: &[PathPart]) -> Result<CheckedInput, ConfigError> {
+fn check(
+    schema: Schema,
+    input: &DraftInput,
+    path: &[PathPart],
+) -> Result<CheckedInput, ConfigError> {
     let mut parser = Parser::new();
     let parsed = match schema {
         Schema::Condition | Schema::ConditionAction => parser

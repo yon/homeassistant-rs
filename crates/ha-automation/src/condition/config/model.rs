@@ -1,6 +1,8 @@
-use super::{PathPart, Report, TemplateSource};
+use super::{PathPart, Projection, TemplateSource};
 use crate::trigger::StateMatch;
-use serde_json::{json, Map, Value};
+use ha_core::draft_input::DraftObject;
+use ha_core::entity_config::EntityReference;
+use serde_json::json;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Logic {
@@ -40,9 +42,18 @@ pub(super) enum MatchMode {
     Any,
 }
 
+impl MatchMode {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Any => "any",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct CheckedState {
-    pub(super) entity_ids: Vec<String>,
+    pub(super) entity_ids: Vec<EntityReference>,
     pub(super) state: StateMatch,
     pub(super) attribute: Option<String>,
     pub(super) mode: MatchMode,
@@ -53,7 +64,7 @@ pub(super) enum Kind {
     Logical(Logic, Vec<Checked>),
     State(CheckedState),
     Template(String),
-    Custom(String, Map<String, Value>),
+    Custom(DraftObject),
 }
 
 #[derive(Debug)]
@@ -62,68 +73,93 @@ pub(super) struct Checked {
     pub(super) options: Options,
 }
 
-fn marked_template(name: &str, source: &str, path: &[PathPart], report: &mut Report) -> Value {
+fn marked_template(
+    name: &str,
+    source: &str,
+    path: &[PathPart],
+    templates: &mut Vec<TemplateSource>,
+) -> Projection {
     let mut path = path.to_vec();
     path.push(PathPart::Key(name.into()));
-    report.templates.push(TemplateSource {
+    templates.push(TemplateSource {
         path,
         source: source.into(),
     });
-    json!(source)
+    Projection::Literal(json!(source))
 }
 
 pub(super) fn projected_list(
     children: &[Checked],
     path: &[PathPart],
-    report: &mut Report,
-) -> Value {
-    Value::Array(
+    templates: &mut Vec<TemplateSource>,
+) -> Projection {
+    Projection::Sequence(
         children
             .iter()
             .enumerate()
             .map(|(index, child)| {
                 let mut path = path.to_vec();
                 path.push(PathPart::Index(index));
-                child.project(&path, report)
+                child.project(&path, templates)
             })
             .collect(),
     )
 }
 
 impl Checked {
-    pub(super) fn project(&self, path: &[PathPart], report: &mut Report) -> Value {
+    pub(super) fn project(
+        &self,
+        path: &[PathPart],
+        templates: &mut Vec<TemplateSource>,
+    ) -> Projection {
+        use Projection::Literal;
         let mut value = match &self.kind {
-            Kind::Custom(name, data) => {
-                let mut data = data.clone();
-                data.insert("condition".into(), json!(name));
-                return Value::Object(data);
-            }
+            Kind::Custom(data) => return Projection::Custom(data.clone()),
             Kind::Logical(op, children) => {
                 let mut child_path = path.to_vec();
                 child_path.push(PathPart::Key("conditions".into()));
-                json!({"condition": op.name(), "conditions": projected_list(children, &child_path, report)})
+                DraftObject::from([
+                    ("condition".into(), Literal(json!(op.name()))),
+                    (
+                        "conditions".into(),
+                        projected_list(children, &child_path, templates),
+                    ),
+                ])
             }
             Kind::State(spec) => {
-                let mut value = json!({"condition":"state", "entity_id":spec.entity_ids, "state":spec.state,
-                    "match": match spec.mode { MatchMode::All => "all", MatchMode::Any => "any" }});
+                let mut value = DraftObject::from([
+                    ("condition".into(), Literal(json!("state"))),
+                    ("entity_id".into(), Literal(json!(spec.entity_ids))),
+                    ("state".into(), Literal(json!(spec.state))),
+                    ("match".into(), Literal(json!(spec.mode.name()))),
+                ]);
                 if let Some(attribute) = &spec.attribute {
-                    value["attribute"] = json!(attribute);
+                    value.insert("attribute".into(), Literal(json!(attribute)));
                 }
                 value
             }
-            Kind::Template(source) => {
-                json!({"condition":"template", "value_template":marked_template("value_template",source,path,report)})
-            }
+            Kind::Template(source) => DraftObject::from([
+                ("condition".into(), Literal(json!("template"))),
+                (
+                    "value_template".into(),
+                    marked_template("value_template", source, path, templates),
+                ),
+            ]),
         };
         if let Some(alias) = &self.options.alias {
-            value["alias"] = json!(alias);
+            value.insert("alias".into(), Literal(json!(alias)));
         }
         if let Some(enabled) = &self.options.enabled {
-            value["enabled"] = match enabled {
-                Enabled::Literal(value) => json!(value),
-                Enabled::Template(source) => marked_template("enabled", source, path, report),
-            };
+            value.insert(
+                "enabled".into(),
+                match enabled {
+                    Enabled::Literal(value) => Literal(json!(value)),
+                    Enabled::Template(source) => {
+                        marked_template("enabled", source, path, templates)
+                    }
+                },
+            );
         }
-        value
+        Projection::Object(value)
     }
 }

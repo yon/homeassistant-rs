@@ -1,13 +1,18 @@
 //! Checked condition configuration in a script sequence.
 
 use ha_automation::condition::config::{
-    self, ConfigError, Issue, IssueCode, Normalized, PathPart, Report, Schema,
+    self, ConfigError, Issue, IssueCode, Normalized, PathPart, Projection, Report, Schema,
+    TemplateSource,
 };
-use ha_template::TemplateEngine;
+use ha_core::draft_input::{DraftInput, DraftKind, DraftObject};
+use ha_core::entity_config::entity_id_or_uuid;
+use ha_template::{validate_draft, DraftValidationError, TemplateEngine};
 use serde::{Serialize, Serializer};
-use serde_json::{json, Map, Value};
 
-const BASE_OPTIONS: [&str; 4] = ["alias", "note", "continue_on_error", "enabled"];
+mod options;
+
+use options::CheckedOption;
+
 const SERVICE_NAMES: [&str; 3] = ["action", "service", "service_template"];
 
 #[derive(Clone, Copy)]
@@ -38,13 +43,16 @@ type OwnerRule = (
 
 struct SelectedAction<'a> {
     owner: Owner,
-    map: &'a Map<String, Value>,
+    map: &'a DraftObject,
     keys: &'static [&'static str],
     options: Option<&'static [&'static str]>,
 }
 
 impl Owner {
-    fn select<'a>(input: &'a Value, path: &[PathPart]) -> Result<SelectedAction<'a>, ConfigError> {
+    fn select<'a>(
+        input: &'a DraftInput,
+        path: &[PathPart],
+    ) -> Result<SelectedAction<'a>, ConfigError> {
         // Keep the pinned ACTIONS_MAP order. The same row owns selection and allowed keys.
         // The condition schema checks its own options. Device actions accept integration fields.
         let owners: &[OwnerRule] = &[
@@ -97,11 +105,8 @@ impl Owner {
             .ok_or_else(|| invalid(path.to_vec(), "expected dictionary", None))?;
         let &(owner, keys, options) = owners
             .iter()
-            .find(|(_, keys, _)| keys.iter().any(|name| map.contains_key(*name)))
+            .find(|(_, keys, _)| keys.iter().any(|name| map.contains_key(name)))
             .ok_or_else(|| invalid(path.to_vec(), "Unable to determine action", None))?;
-        if matches!(owner, Self::Service) {
-            check_service_name(map, path)?;
-        }
         Ok(SelectedAction {
             owner,
             map,
@@ -115,53 +120,108 @@ impl SelectedAction<'_> {
     fn extra_key(&self, path: &[PathPart], name: &str) -> Option<Issue> {
         let options = self.options?;
         let allowed = || {
-            BASE_OPTIONS
+            options::NAMES
                 .into_iter()
-                .chain(self.keys.iter().chain(options).copied())
+                .chain(self.keys.iter().chain(options).copied().filter(|&key| {
+                    // The service schema sees the action key after the legacy rename.
+                    !matches!(self.owner, Owner::Service) || key != "service"
+                }))
         };
         (!allowed().any(|key| key == name)).then(|| Issue::extra_key(path, name, allowed()))
     }
+
+    fn check_extra(&self, path: &[PathPart], name: &str) -> Result<(), ConfigError> {
+        match self.extra_key(path, name) {
+            Some(issue) => Err(ConfigError::Invalid(vec![issue])),
+            None => Ok(()),
+        }
+    }
 }
 
-fn check_service_name(map: &Map<String, Value>, path: &[PathPart]) -> Result<(), ConfigError> {
-    let mut names = SERVICE_NAMES
-        .iter()
-        .filter_map(|&spelling| map.get(spelling).map(|name| (spelling, name)));
-    let Some((spelling, name)) = names.next() else {
+fn checked_service(
+    selected: &SelectedAction<'_>,
+    path: &[PathPart],
+) -> Result<CheckedAction, ConfigError> {
+    let legacy = selected.map.get("service");
+    if legacy.is_some() && selected.map.contains_key("action") {
         return Err(invalid(
             path.to_vec(),
-            "required service name not provided",
-            Some(IssueCode::Required),
+            "Cannot specify both 'service' and 'action'. Please use 'action' only.",
+            None,
         ));
-    };
-    if names.next().is_some() {
-        if map.contains_key("service") && map.contains_key("action") {
-            return Err(invalid(
-                path.to_vec(),
-                "Cannot specify both 'service' and 'action'. Please use 'action' only.",
-                None,
-            ));
-        }
-        return Err(invalid(
+    }
+    // Stock removes `service` and appends its value as `action` before the
+    // schema checks independent fields or the exclusion group.
+    let fields = selected
+        .map
+        .iter()
+        .map(|(name, value)| (name.as_str(), value))
+        .filter(|&(name, _)| name != "service")
+        .chain(legacy.map(|value| ("action", value)));
+    let mut checks = Ok(());
+    for (name, input) in fields {
+        let field = match name {
+            "action" | "service_template" => {
+                let original_name = if name == "action" && legacy.is_some() {
+                    "service"
+                } else {
+                    name
+                };
+                check_service_name(input).map_err(|error| match error {
+                    ServiceNameError::Invalid(message) => invalid(key(path, name), &message, None),
+                    ServiceNameError::Unsupported(feature) => ConfigError::Unsupported {
+                        path: key(path, original_name),
+                        feature,
+                    },
+                })
+            }
+            name => match options::check(name, input, path) {
+                Some(option) => option.map(|_| ()),
+                None => selected.check_extra(path, name),
+            },
+        };
+        checks = combine(checks, field, |(), ()| ());
+    }
+    if selected.map.contains_key("service_template")
+        && (legacy.is_some() || selected.map.contains_key("action"))
+    {
+        let group = invalid(
             key(path, "service name"),
             "two or more values in the same group of exclusion 'service name'",
             Some(IssueCode::Exclusive),
-        ));
+        );
+        checks = combine(checks, Err(group), |(), ()| ());
     }
-    let Some(name) = name.as_str() else {
-        return Err(invalid(
-            key(path, spelling),
-            "expected a service name string",
-            Some(IssueCode::Type),
-        ));
-    };
-    if TemplateEngine::is_template(name) {
-        return Err(ConfigError::Unsupported {
-            path: key(path, spelling),
-            feature: "templated script service names".into(),
-        });
+    checks?;
+    Err(unsupported_action(path))
+}
+
+enum ServiceNameError {
+    Invalid(String),
+    Unsupported(String),
+}
+
+fn check_service_name(input: &DraftInput) -> Result<(), ServiceNameError> {
+    let name =
+        options::string(input).map_err(|message| ServiceNameError::Invalid(message.into()))?;
+    if entity_id_or_uuid(input).is_ok_and(|reference| reference.is_entity_id()) {
+        return Ok(());
     }
-    Ok(())
+    if TemplateEngine::is_template(&name) {
+        // Only a known rejection of the dynamic alternative exposes the
+        // earlier service-format error. Neither alternative certifies a call.
+        let feature = match validate_draft(name.trim()) {
+            Ok(()) => Some("templated script service names".into()),
+            Err(DraftValidationError::Unsupported(feature)) => Some(feature),
+            Err(DraftValidationError::Invalid(_)) => None,
+        };
+        if let Some(feature) = feature {
+            return Err(ServiceNameError::Unsupported(feature));
+        }
+    }
+    Err(ServiceNameError::Invalid(format!(
+        "Service {name} does not match format <domain>.<name>"
+    )))
 }
 
 fn invalid(path: Vec<PathPart>, message: &str, code: Option<IssueCode>) -> ConfigError {
@@ -183,13 +243,17 @@ fn key(path: &[PathPart], name: &str) -> Vec<PathPart> {
 }
 
 #[derive(Debug)]
+enum IfField {
+    Conditions(Normalized),
+    Then(Vec<CheckedAction>),
+    Else(Vec<CheckedAction>),
+    Option(CheckedOption),
+}
+
+#[derive(Debug)]
 enum CheckedAction {
     Condition(Normalized),
-    If {
-        conditions: Normalized,
-        then: Vec<CheckedAction>,
-        otherwise: Option<Vec<CheckedAction>>,
-    },
+    If(Vec<IfField>),
 }
 
 #[derive(Debug)]
@@ -197,46 +261,82 @@ pub struct NormalizedScript(Vec<CheckedAction>);
 
 impl Serialize for NormalizedScript {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut report = Report {
-            value: Value::Null,
-            templates: Vec::new(),
-        };
-        report.value = project_sequence(&self.0, &[], &mut report);
-        report.serialize(serializer)
+        let mut templates = Vec::new();
+        let value = project_sequence(&self.0, &[], &mut templates);
+        Report { value, templates }.serialize(serializer)
     }
 }
 
-fn project_sequence(actions: &[CheckedAction], path: &[PathPart], report: &mut Report) -> Value {
-    Value::Array(actions.iter().enumerate().map(|(idx,action)| {
-        let path = at(path,PathPart::Index(idx));
-        match action {
-            CheckedAction::Condition(condition) => project_condition(condition,&path,report),
-            CheckedAction::If {conditions,then,otherwise} => {
-                let mut value = json!({"if":project_condition(conditions,&key(&path,"if"),report),"then":project_sequence(then,&key(&path,"then"),report)});
-                if let Some(actions) = otherwise { value["else"] = project_sequence(actions,&key(&path,"else"),report); }
-                value
-            }
-        }
-    }).collect())
+fn project_sequence(
+    actions: &[CheckedAction],
+    path: &[PathPart],
+    templates: &mut Vec<TemplateSource>,
+) -> Projection {
+    Projection::Sequence(
+        actions
+            .iter()
+            .enumerate()
+            .map(|(idx, action)| {
+                let path = at(path, PathPart::Index(idx));
+                match action {
+                    CheckedAction::Condition(condition) => {
+                        project_condition(condition, &path, templates)
+                    }
+                    CheckedAction::If(fields) => Projection::Object(
+                        fields
+                            .iter()
+                            .map(|field| {
+                                let (name, value) = project_if_field(field, &path, templates);
+                                (name.into(), value)
+                            })
+                            .collect(),
+                    ),
+                }
+            })
+            .collect(),
+    )
 }
 
-fn project_condition(condition: &Normalized, path: &[PathPart], report: &mut Report) -> Value {
-    let mut condition = condition.report_at(path);
-    report.templates.append(&mut condition.templates);
-    condition.value
+fn project_if_field(
+    field: &IfField,
+    path: &[PathPart],
+    templates: &mut Vec<TemplateSource>,
+) -> (&'static str, Projection) {
+    match field {
+        IfField::Conditions(value) => ("if", project_condition(value, &key(path, "if"), templates)),
+        IfField::Else(value) => (
+            "else",
+            project_sequence(value, &key(path, "else"), templates),
+        ),
+        IfField::Option(option) => option.project(path, templates),
+        IfField::Then(value) => (
+            "then",
+            project_sequence(value, &key(path, "then"), templates),
+        ),
+    }
+}
+
+fn project_condition(
+    condition: &Normalized,
+    path: &[PathPart],
+    templates: &mut Vec<TemplateSource>,
+) -> Projection {
+    let mut report = condition.ordered_report_at(path);
+    templates.append(&mut report.templates);
+    report.value
 }
 
 /// Validate script condition actions, including conditions nested inside `if`.
 ///
 /// Diagnostics within an `if` action follow the input mapping's key order.
-pub fn normalize_script(input: &Value) -> Result<NormalizedScript, ConfigError> {
+pub fn normalize_script(input: &DraftInput) -> Result<NormalizedScript, ConfigError> {
+    config::check_draft_depth(input, &[])?;
     sequence(input, &[]).map(NormalizedScript)
 }
 
-fn sequence(input: &Value, path: &[PathPart]) -> Result<Vec<CheckedAction>, ConfigError> {
-    match input {
-        Value::Null => Ok(Vec::new()),
-        Value::Array(items) => {
+fn sequence(input: &DraftInput, path: &[PathPart]) -> Result<Vec<CheckedAction>, ConfigError> {
+    match input.kind() {
+        DraftKind::Array(items) => {
             let mut actions = Ok(Vec::new());
             for (idx, item) in items.iter().enumerate() {
                 let action = checked_action(item, &at(path, PathPart::Index(idx)));
@@ -247,7 +347,8 @@ fn sequence(input: &Value, path: &[PathPart]) -> Result<Vec<CheckedAction>, Conf
             }
             actions
         }
-        item => checked_action(item, path).map(|item| vec![item]),
+        DraftKind::Null => Ok(Vec::new()),
+        _ => checked_action(input, path).map(|item| vec![item]),
     }
 }
 
@@ -269,7 +370,7 @@ fn combine<A, B, T>(
     }
 }
 
-fn checked_action(input: &Value, path: &[PathPart]) -> Result<CheckedAction, ConfigError> {
+fn checked_action(input: &DraftInput, path: &[PathPart]) -> Result<CheckedAction, ConfigError> {
     let selected = Owner::select(input, path)?;
     match selected.owner {
         Owner::Condition => Ok(CheckedAction::Condition(config::normalize_at(
@@ -278,6 +379,7 @@ fn checked_action(input: &Value, path: &[PathPart]) -> Result<CheckedAction, Con
             path,
         )?)),
         Owner::If => checked_if(&selected, path),
+        Owner::Service => checked_service(&selected, path),
         _ => {
             let issues: Vec<_> = selected
                 .map
@@ -287,11 +389,15 @@ fn checked_action(input: &Value, path: &[PathPart]) -> Result<CheckedAction, Con
             if !issues.is_empty() {
                 return Err(ConfigError::Invalid(issues));
             }
-            Err(ConfigError::Unsupported {
-                path: path.to_vec(),
-                feature: "script action schema outside condition validation".into(),
-            })
+            Err(unsupported_action(path))
         }
+    }
+}
+
+fn unsupported_action(path: &[PathPart]) -> ConfigError {
+    ConfigError::Unsupported {
+        path: path.to_vec(),
+        feature: "script action schema outside condition validation".into(),
     }
 }
 
@@ -306,36 +412,28 @@ fn checked_if(
             Some(IssueCode::Required),
         )
     };
-    let mut conditions = None;
-    let mut then = None;
-    let mut otherwise = None;
-    let mut checks = Ok(());
-    for (name, input) in selected.map {
+    let mut fields = Ok(Vec::new());
+    for (name, input) in selected.map.iter() {
         let field = match name.as_str() {
             "if" => config::normalize_at(Schema::Conditions, input, &key(path, name))
-                .map(|value| conditions = Some(value)),
-            "then" => sequence(input, &key(path, name)).map(|value| then = Some(value)),
-            "else" => sequence(input, &key(path, name)).map(|value| otherwise = Some(value)),
-            name if BASE_OPTIONS.contains(&name) => Err(ConfigError::Unsupported {
-                path: key(path, name),
-                feature: "options on script if action".into(),
-            }),
-            name => match selected.extra_key(path, name) {
-                Some(issue) => Err(ConfigError::Invalid(vec![issue])),
-                None => Ok(()),
+                .map(|value| Some(IfField::Conditions(value))),
+            "then" => sequence(input, &key(path, name)).map(|value| Some(IfField::Then(value))),
+            "else" => sequence(input, &key(path, name)).map(|value| Some(IfField::Else(value))),
+            name => match options::check(name, input, path) {
+                Some(option) => option.map(|value| value.map(IfField::Option)),
+                None => selected.check_extra(path, name).map(|()| None),
             },
         };
-        checks = combine(checks, field, |(), ()| ());
+        fields = combine(fields, field, |mut fields, field| {
+            fields.extend(field);
+            fields
+        });
     }
+    // Owner selection guarantees `if` exists; missing `then` follows field errors.
     if !selected.map.contains_key("then") {
-        checks = combine(checks, Err(missing("then")), |(), ()| ());
+        fields = combine(fields, Err(missing("then")), |fields, ()| fields);
     }
-    checks?;
-    Ok(CheckedAction::If {
-        conditions: conditions.ok_or_else(|| missing("if"))?,
-        then: then.ok_or_else(|| missing("then"))?,
-        otherwise,
-    })
+    fields.map(CheckedAction::If)
 }
 
 #[cfg(test)]

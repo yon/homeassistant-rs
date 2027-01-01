@@ -1,5 +1,11 @@
 use ha_automation::condition::config::{normalize, ConfigError, Issue, PathPart, Schema};
+use ha_core::draft_input::DraftInput;
 use serde_json::{json, Value};
+
+// For fixtures whose assertions do not depend on object key order.
+fn draft(input: &Value) -> DraftInput {
+    DraftInput::from_json(&input.to_string()).unwrap()
+}
 
 // Supplemental differentials from the pinned stock condition schemas.
 fn template(source: &str) -> Value {
@@ -12,7 +18,7 @@ fn value_template_path() -> Vec<PathPart> {
 
 fn assert_invalid(schema: Schema, input: Value, path: Vec<PathPart>, message: &str) {
     assert_eq!(
-        normalize(schema, &input).map(|draft| draft.report_at(&[]).value),
+        normalize(schema, &draft(&input)).map(|draft| draft.report_at(&[]).value),
         Err(ConfigError::Invalid(vec![Issue {
             path,
             message: message.into(),
@@ -32,7 +38,7 @@ fn assert_template_error(source: &str, message: &str) {
 }
 
 fn assert_checked_source(source: &str) {
-    let checked = normalize(Schema::Condition, &template(source)).unwrap();
+    let checked = normalize(Schema::Condition, &draft(&template(source))).unwrap();
     assert_eq!(
         json!(checked),
         json!({
@@ -194,7 +200,7 @@ fn raw_text_and_comments_do_not_reference_filters_or_tests() {
 #[test]
 fn unvalidated_loop_control_is_explicitly_unsupported() {
     let input = template("{% for x in [1] %}{% break %}{% endfor %}");
-    match normalize(Schema::Condition, &input) {
+    match normalize(Schema::Condition, &draft(&input)) {
         Err(ConfigError::Unsupported { path, feature }) => {
             assert_eq!(path, value_template_path());
             assert!(!feature.is_empty());

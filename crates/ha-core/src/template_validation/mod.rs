@@ -11,8 +11,13 @@ mod tests;
 mod unicode;
 mod value;
 
+pub(crate) use number::python_float_text;
+pub(crate) use unicode::decimal_digit;
+pub use unicode::python_whitespace;
+pub(crate) use value::quoted as write_python_quoted;
+
 use number::{parse_numeric_text, Integer, NumberRule};
-use unicode::{nfkc_url_delimiter, python_whitespace};
+use unicode::nfkc_url_delimiter;
 use value::{key_probe, Decoder, Kind, Value};
 
 const ON: [&str; 5] = ["1", "true", "yes", "on", "enable"];
