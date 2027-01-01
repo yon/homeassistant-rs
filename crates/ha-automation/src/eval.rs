@@ -4,20 +4,23 @@
 //! state of the system. Conditions are evaluated at trigger time to determine
 //! whether automation actions should execute.
 
-use chrono::{Datelike, Local, NaiveTime};
+use chrono::{DateTime, Datelike, Local, NaiveTime};
 use ha_state_store::StateStore;
-use ha_template::TemplateEngine;
+use ha_template::{TemplateEngine, TemplateResult};
 use regex::Regex;
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::ops::Bound::{self, Excluded, Included, Unbounded};
+use std::ops::RangeBounds;
 use std::sync::Arc;
 use tracing::{debug, trace};
 
 use crate::condition::{
     AndCondition, Condition, ConditionError, ConditionResult, DeviceCondition, NotCondition,
-    NumericStateCondition, OrCondition, StateCondition, SunCondition, SunPosition,
-    TemplateCondition, TimeCondition, TimeSpec, TriggerCondition, ZoneCondition,
+    NumericStateBounds, NumericStateCondition, NumericStateThreshold, OrCondition, StateCondition,
+    SunCondition, SunPosition, TimeCondition, TimeSpec, TriggerCondition, ZoneCondition,
 };
-use crate::trigger::{NumericValue, StateMatch, TriggerData};
+use crate::trigger::{StateMatch, TriggerData};
 
 /// Context for condition evaluation
 ///
@@ -87,6 +90,24 @@ impl EvalContext {
     }
 }
 
+struct Evaluation<'a> {
+    context: &'a EvalContext,
+    clock: OnceCell<DateTime<Local>>,
+}
+
+impl<'a> Evaluation<'a> {
+    fn new(context: &'a EvalContext) -> Self {
+        Self {
+            context,
+            clock: OnceCell::new(),
+        }
+    }
+
+    fn now(&self) -> DateTime<Local> {
+        *self.clock.get_or_init(|| self.context.now())
+    }
+}
+
 /// Condition evaluator
 ///
 /// Evaluates conditions against the current system state using the state machine
@@ -109,19 +130,43 @@ impl ConditionEvaluator {
     ///
     /// Returns `true` if the condition is satisfied, `false` otherwise.
     pub fn evaluate(&self, condition: &Condition, ctx: &EvalContext) -> ConditionResult<bool> {
+        self.evaluate_in(condition, &Evaluation::new(ctx))
+    }
+
+    fn evaluate_in(
+        &self,
+        condition: &Condition,
+        evaluation: &Evaluation<'_>,
+    ) -> ConditionResult<bool> {
+        let ctx = evaluation.context;
         match condition {
-            Condition::And(c) => self.eval_and(c, ctx),
+            Condition::And(c) => self.eval_and(c, evaluation),
             Condition::Device(c) => self.eval_device(c, ctx),
-            Condition::Not(c) => self.eval_not(c, ctx),
+            Condition::Not(c) => self.eval_not(c, evaluation),
             Condition::NumericState(c) => self.eval_numeric_state(c, ctx),
-            Condition::Or(c) => self.eval_or(c, ctx),
+            Condition::Or(c) => self.eval_or(c, evaluation),
             Condition::State(c) => self.eval_state(c, ctx),
-            Condition::Sun(c) => self.eval_sun(c, ctx),
-            Condition::Template(c) => self.eval_template(c, ctx),
-            Condition::Time(c) => self.eval_time(c, ctx),
+            Condition::Sun(c) => self.eval_sun(c, evaluation.now()),
+            Condition::Template(c) => self
+                .evaluate_template(&c.value_template, ctx)
+                .map_err(|e| ConditionError::Template(e.to_string())),
+            Condition::Time(c) => self.eval_time(c, evaluation.now()),
             Condition::Trigger(c) => self.eval_trigger(c, ctx),
             Condition::Zone(c) => self.eval_zone(c, ctx),
         }
+    }
+
+    /// Render a template condition. Only the text `true` matches, ignoring case
+    /// and surrounding whitespace.
+    pub fn evaluate_template(&self, source: &str, ctx: &EvalContext) -> TemplateResult<bool> {
+        let rendered = self
+            .template_engine
+            .render_with_context(source, ctx.to_template_context())?;
+
+        // Home Assistant strips the rendered text using Python's whitespace set.
+        Ok(rendered
+            .trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '\u{001c}'..='\u{001f}'))
+            .eq_ignore_ascii_case("true"))
     }
 
     /// Evaluate multiple conditions (all must pass)
@@ -130,8 +175,16 @@ impl ConditionEvaluator {
         conditions: &[Condition],
         ctx: &EvalContext,
     ) -> ConditionResult<bool> {
+        self.evaluate_all_in(conditions, &Evaluation::new(ctx))
+    }
+
+    fn evaluate_all_in(
+        &self,
+        conditions: &[Condition],
+        evaluation: &Evaluation<'_>,
+    ) -> ConditionResult<bool> {
         for condition in conditions {
-            if !self.evaluate(condition, ctx)? {
+            if !self.evaluate_in(condition, evaluation)? {
                 return Ok(false);
             }
         }
@@ -144,8 +197,16 @@ impl ConditionEvaluator {
         conditions: &[Condition],
         ctx: &EvalContext,
     ) -> ConditionResult<bool> {
+        self.evaluate_any_in(conditions, &Evaluation::new(ctx))
+    }
+
+    fn evaluate_any_in(
+        &self,
+        conditions: &[Condition],
+        evaluation: &Evaluation<'_>,
+    ) -> ConditionResult<bool> {
         for condition in conditions {
-            if self.evaluate(condition, ctx)? {
+            if self.evaluate_in(condition, evaluation)? {
                 return Ok(true);
             }
         }
@@ -155,13 +216,11 @@ impl ConditionEvaluator {
     // --- Individual condition evaluators ---
 
     fn eval_state(&self, condition: &StateCondition, _ctx: &EvalContext) -> ConditionResult<bool> {
+        if condition.r#for.is_some() {
+            return Err(ConditionError::UnsupportedStateDuration);
+        }
         let entity_ids = condition.entity_id.ids();
-        debug!(
-            ?entity_ids,
-            state = ?condition.state,
-            attribute = ?condition.attribute,
-            "Evaluating state condition"
-        );
+        debug!("Evaluating state condition");
 
         for entity_id in entity_ids {
             let value = if let Some(attr) = &condition.attribute {
@@ -180,7 +239,7 @@ impl ConditionEvaluator {
                 condition.state.matches(&value)
             };
 
-            trace!(entity_id, value, matches, "State check result");
+            trace!(matches, "State check result");
 
             if !matches {
                 return Ok(false);
@@ -199,12 +258,7 @@ impl ConditionEvaluator {
         ctx: &EvalContext,
     ) -> ConditionResult<bool> {
         let entity_ids = condition.entity_id.ids();
-        debug!(
-            ?entity_ids,
-            above = ?condition.above,
-            below = ?condition.below,
-            "Evaluating numeric state condition"
-        );
+        debug!("Evaluating numeric state condition");
 
         for entity_id in entity_ids {
             // Get the value to check
@@ -227,89 +281,71 @@ impl ConditionEvaluator {
                 ConditionError::InvalidState(format!("'{}' is not a number", value_str))
             })?;
 
-            // Check above threshold
-            if let Some(above) = &condition.above {
-                let threshold = self.resolve_numeric_value(above)?;
-                if value <= threshold {
-                    trace!(entity_id, value, threshold, "Failed above check");
-                    return Ok(false);
+            let outside_bounds = match &condition.bounds {
+                NumericStateBounds::Above(above) => {
+                    value <= self.resolve_numeric_threshold(above)?
                 }
+                NumericStateBounds::Below(below) => {
+                    value >= self.resolve_numeric_threshold(below)?
+                }
+                NumericStateBounds::Between { above, below } => {
+                    value <= self.resolve_numeric_threshold(above)?
+                        || value >= self.resolve_numeric_threshold(below)?
+                }
+            };
+            if outside_bounds {
+                trace!("Numeric state bound not satisfied");
+                return Ok(false);
             }
 
-            // Check below threshold
-            if let Some(below) = &condition.below {
-                let threshold = self.resolve_numeric_value(below)?;
-                if value >= threshold {
-                    trace!(entity_id, value, threshold, "Failed below check");
-                    return Ok(false);
-                }
-            }
-
-            trace!(entity_id, value, "Numeric state check passed");
+            trace!("Numeric state check passed");
         }
 
         Ok(true)
     }
 
-    fn eval_time(&self, condition: &TimeCondition, ctx: &EvalContext) -> ConditionResult<bool> {
-        let now = ctx.now();
-        let current_time = now.time();
-        let current_weekday = now.weekday();
+    fn eval_time(&self, condition: &TimeCondition, now: DateTime<Local>) -> ConditionResult<bool> {
+        debug!("Evaluating time condition");
 
-        debug!(
-            ?current_time,
-            ?current_weekday,
-            after = ?condition.after,
-            before = ?condition.before,
-            weekday = ?condition.weekday,
-            "Evaluating time condition"
-        );
+        let after = condition
+            .after
+            .as_ref()
+            .map(|bound| self.resolve_time_spec(bound))
+            .transpose()?
+            .unwrap_or(NaiveTime::MIN);
+        let before = condition
+            .before
+            .as_ref()
+            .map(|bound| self.resolve_time_spec(bound))
+            .transpose()?
+            .unwrap_or_else(|| NaiveTime::from_hms_micro_opt(23, 59, 59, 999_999).unwrap());
 
-        // Check weekday filter
-        if !condition.weekday.is_empty() {
-            let weekday_matches = condition.weekday.iter().any(|w| {
-                let expected: chrono::Weekday = (*w).into();
-                expected == current_weekday
-            });
-            if !weekday_matches {
-                trace!("Weekday doesn't match");
-                return Ok(false);
-            }
+        // An overnight range is either side of midnight. Equal endpoints
+        // cover the whole day because the start includes their shared instant.
+        if !in_cyclic_range(
+            now.time(),
+            Included(after),
+            Excluded(before),
+            after >= before,
+        ) {
+            return Ok(false);
         }
-
-        // Check after time
-        if let Some(after) = &condition.after {
-            let after_time = self.resolve_time_spec(after)?;
-            if current_time < after_time {
-                trace!(?current_time, ?after_time, "Current time is before 'after'");
-                return Ok(false);
-            }
-        }
-
-        // Check before time
-        if let Some(before) = &condition.before {
-            let before_time = self.resolve_time_spec(before)?;
-            if current_time >= before_time {
-                trace!(
-                    ?current_time,
-                    ?before_time,
-                    "Current time is at or after 'before'"
-                );
-                return Ok(false);
-            }
+        if condition.weekday.as_ref().is_some_and(|days| {
+            !days
+                .iter()
+                .any(|day| chrono::Weekday::from(*day) == now.weekday())
+        }) {
+            trace!("Weekday doesn't match");
+            return Ok(false);
         }
 
         Ok(true)
     }
 
-    fn eval_sun(&self, condition: &SunCondition, ctx: &EvalContext) -> ConditionResult<bool> {
+    fn eval_sun(&self, condition: &SunCondition, now: DateTime<Local>) -> ConditionResult<bool> {
         // For sun conditions, we need sun.sun entity state
         // In HA, this is provided by the sun integration
-        debug!(
-            after = ?condition.after,
-            before = ?condition.before,
-            "Evaluating sun condition"
-        );
+        debug!("Evaluating sun condition");
 
         let sun_state = self.state_machine.get("sun.sun");
 
@@ -318,10 +354,8 @@ impl ConditionEvaluator {
             return Err(ConditionError::EntityNotFound("sun.sun".to_string()));
         };
 
-        let now = ctx.now();
-
         // Get next sunrise/sunset times from sun entity attributes
-        let get_sun_time = |event: &SunPosition| -> ConditionResult<chrono::DateTime<Local>> {
+        let get_sun_time = |event: SunPosition| -> ConditionResult<DateTime<Local>> {
             let attr_name = match event {
                 SunPosition::Sunrise => "next_rising",
                 SunPosition::Sunset => "next_setting",
@@ -335,44 +369,46 @@ impl ConditionEvaluator {
                     ConditionError::InvalidState(format!("sun.sun missing {} attribute", attr_name))
                 })?;
 
-            // Parse ISO timestamp
-            chrono::DateTime::parse_from_rfc3339(time_str)
-                .map(|dt| dt.with_timezone(&Local))
+            DateTime::parse_from_rfc3339(time_str)
+                .map(|time| time.with_timezone(&Local))
                 .map_err(|e| ConditionError::InvalidState(format!("Invalid sun time: {}", e)))
         };
 
-        // Check after condition
-        if let Some(after_pos) = &condition.after {
-            let mut after_time = get_sun_time(after_pos)?;
-            if let Some(offset_secs) = condition.after_offset {
-                after_time += chrono::Duration::seconds(offset_secs);
-            }
-            if now < after_time {
-                return Ok(false);
-            }
-        }
-
-        // Check before condition
-        if let Some(before_pos) = &condition.before {
-            let mut before_time = get_sun_time(before_pos)?;
-            if let Some(offset_secs) = condition.before_offset {
-                before_time += chrono::Duration::seconds(offset_secs);
-            }
-            if now >= before_time {
-                return Ok(false);
-            }
-        }
-
-        Ok(true)
+        let (after, before) = condition.bounds();
+        let overnight = matches!(
+            (after, before),
+            (Some(SunPosition::Sunset), Some(SunPosition::Sunrise))
+        );
+        let after = after.map(get_sun_time).transpose()?;
+        let before = before.map(get_sun_time).transpose()?;
+        // Next-event timestamps can already describe one continuous night,
+        // from today's sunset to tomorrow's sunrise. Only use the two arms
+        // of a wrapped range when the reported sunset comes after sunrise.
+        let wraps = overnight && after.zip(before).is_some_and(|(a, b)| a >= b);
+        let endpoint = |time: Option<DateTime<Local>>, offset: Option<i64>| {
+            let Some(time) = time else {
+                return Ok(Unbounded);
+            };
+            let shifted = chrono::Duration::try_seconds(offset.unwrap_or(0))
+                .and_then(|offset| time.checked_add_signed(offset))
+                .ok_or_else(|| ConditionError::InvalidConfig("sun offset out of range".into()))?;
+            Ok(if overnight {
+                Excluded(shifted)
+            } else {
+                Included(shifted)
+            })
+        };
+        Ok(in_cyclic_range(
+            now,
+            endpoint(after, condition.after_offset)?,
+            endpoint(before, condition.before_offset)?,
+            wraps,
+        ))
     }
 
     fn eval_zone(&self, condition: &ZoneCondition, _ctx: &EvalContext) -> ConditionResult<bool> {
         let entity_ids = condition.entity_id.ids();
-        debug!(
-            ?entity_ids,
-            zone = %condition.zone,
-            "Evaluating zone condition"
-        );
+        debug!("Evaluating zone condition");
 
         for entity_id in entity_ids {
             let state = self
@@ -393,12 +429,7 @@ impl ConditionEvaluator {
             };
 
             if state.state != zone_name {
-                trace!(
-                    entity_id,
-                    current_zone = %state.state,
-                    expected_zone = zone_name,
-                    "Zone doesn't match"
-                );
+                trace!("Zone doesn't match");
                 return Ok(false);
             }
         }
@@ -406,32 +437,12 @@ impl ConditionEvaluator {
         Ok(true)
     }
 
-    fn eval_template(
-        &self,
-        condition: &TemplateCondition,
-        ctx: &EvalContext,
-    ) -> ConditionResult<bool> {
-        debug!(template = %condition.value_template, "Evaluating template condition");
-
-        let template_ctx = ctx.to_template_context();
-        let result = self
-            .template_engine
-            .render_with_context(&condition.value_template, &template_ctx)
-            .map_err(|e| ConditionError::Template(e.to_string()))?;
-
-        // Template is true if it renders to a truthy value
-        let is_true = is_truthy(&result);
-        trace!(result, is_true, "Template evaluation result");
-
-        Ok(is_true)
-    }
-
     fn eval_trigger(
         &self,
         condition: &TriggerCondition,
         ctx: &EvalContext,
     ) -> ConditionResult<bool> {
-        debug!(expected_id = %condition.id, "Evaluating trigger condition");
+        debug!("Evaluating trigger condition");
 
         let matches = ctx
             .trigger
@@ -444,25 +455,37 @@ impl ConditionEvaluator {
         Ok(matches)
     }
 
-    fn eval_and(&self, condition: &AndCondition, ctx: &EvalContext) -> ConditionResult<bool> {
+    fn eval_and(
+        &self,
+        condition: &AndCondition,
+        evaluation: &Evaluation<'_>,
+    ) -> ConditionResult<bool> {
         debug!(
             count = condition.conditions.len(),
             "Evaluating AND condition"
         );
-        self.evaluate_all(&condition.conditions, ctx)
+        self.evaluate_all_in(&condition.conditions, evaluation)
     }
 
-    fn eval_or(&self, condition: &OrCondition, ctx: &EvalContext) -> ConditionResult<bool> {
+    fn eval_or(
+        &self,
+        condition: &OrCondition,
+        evaluation: &Evaluation<'_>,
+    ) -> ConditionResult<bool> {
         debug!(
             count = condition.conditions.len(),
             "Evaluating OR condition"
         );
-        self.evaluate_any(&condition.conditions, ctx)
+        self.evaluate_any_in(&condition.conditions, evaluation)
     }
 
-    fn eval_not(&self, condition: &NotCondition, ctx: &EvalContext) -> ConditionResult<bool> {
+    fn eval_not(
+        &self,
+        condition: &NotCondition,
+        evaluation: &Evaluation<'_>,
+    ) -> ConditionResult<bool> {
         debug!("Evaluating NOT condition");
-        let inner_result = self.evaluate(&condition.condition, ctx)?;
+        let inner_result = self.evaluate_in(&condition.condition, evaluation)?;
         Ok(!inner_result)
     }
 
@@ -471,15 +494,7 @@ impl ConditionEvaluator {
         condition: &DeviceCondition,
         _ctx: &EvalContext,
     ) -> ConditionResult<bool> {
-        // Device conditions are integration-specific and require the integration
-        // to provide an evaluator. For now, log a warning and return true.
-        debug!(
-            device_id = %condition.device_id,
-            domain = %condition.domain,
-            r#type = %condition.r#type,
-            "Device conditions not yet implemented, returning true"
-        );
-        Ok(true)
+        Err(ConditionError::UnsupportedDevice(condition.domain.clone()))
     }
 
     // --- Helper methods ---
@@ -505,19 +520,20 @@ impl ConditionEvaluator {
         Ok(json_value_to_string(&value))
     }
 
-    fn resolve_numeric_value(&self, value: &NumericValue) -> ConditionResult<f64> {
-        match value {
-            NumericValue::Entity(entity_id) => {
+    fn resolve_numeric_threshold(&self, threshold: &NumericStateThreshold) -> ConditionResult<f64> {
+        match threshold {
+            NumericStateThreshold::Entity(entity_id) => {
+                let entity_id = entity_id.to_string();
                 let state_str = self
                     .state_machine
-                    .get_state(entity_id)
-                    .ok_or_else(|| ConditionError::EntityNotFound(entity_id.clone()))?;
+                    .get_state(&entity_id)
+                    .ok_or(ConditionError::EntityNotFound(entity_id))?;
 
                 state_str.parse().map_err(|_| {
                     ConditionError::InvalidState(format!("'{}' is not a number", state_str))
                 })
             }
-            NumericValue::Literal(n) => Ok(*n),
+            NumericStateThreshold::Literal(n) => Ok((*n).into()),
         }
     }
 
@@ -559,19 +575,12 @@ impl ConditionEvaluator {
 
 // --- Utility functions ---
 
-/// Check if a string value is truthy (like Python's bool())
-fn is_truthy(value: &str) -> bool {
-    let trimmed = value.trim().to_lowercase();
-
-    // Empty string is false
-    if trimmed.is_empty() {
-        return false;
+fn in_cyclic_range<T: Ord>(value: T, start: Bound<T>, end: Bound<T>, wraps: bool) -> bool {
+    if wraps {
+        (start, Unbounded).contains(&value) || (Unbounded, end).contains(&value)
+    } else {
+        (start, end).contains(&value)
     }
-
-    // Common false values
-    matches!(trimmed.as_str(), "false" | "no" | "off" | "0" | "none")
-        .then_some(false)
-        .unwrap_or(true)
 }
 
 /// Convert JSON value to string for comparison
@@ -603,7 +612,7 @@ fn parse_time(s: &str) -> Option<NaiveTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::condition::WeekdaySpec;
+    use crate::condition::{TemplateCondition, WeekdaySpec};
     use crate::trigger::EntityIdSpec;
     use chrono::TimeZone;
     use ha_core::{Context, EntityId};
@@ -643,6 +652,27 @@ mod tests {
 
         let ctx = EvalContext::new();
         assert!(evaluator.evaluate(&condition, &ctx).unwrap());
+    }
+
+    #[test]
+    fn direct_evaluation_rejects_a_state_duration_it_cannot_enforce() {
+        let (evaluator, states) = make_test_evaluator();
+        set_state(&states, "light.a", "on", HashMap::new());
+        let context = EvalContext::new();
+        let plain = serde_json::json!({"condition":"state","entity_id":"light.a","state":"on"});
+        let immediate: Condition = serde_json::from_value(plain.clone()).unwrap();
+        assert!(evaluator.evaluate(&immediate, &context).unwrap());
+
+        // The legacy evaluator wrapper decodes this same executable type directly.
+        let mut timed = plain;
+        timed["for"] = serde_json::json!("00:00:01");
+        let timed: Condition = serde_json::from_value(timed).unwrap();
+        assert!(matches!(&timed, Condition::State(state) if state.r#for.is_some()));
+        let result = evaluator.evaluate(&timed, &context);
+        assert!(
+            matches!(&result, Err(error) if error.to_string().contains("state duration")),
+            "matched state with an unenforced duration: {result:?}"
+        );
     }
 
     #[test]
@@ -709,8 +739,10 @@ mod tests {
         let condition = Condition::NumericState(NumericStateCondition {
             entity_id: EntityIdSpec::Single("sensor.temperature".to_string()),
             attribute: None,
-            above: Some(NumericValue::Literal(70.0)),
-            below: Some(NumericValue::Literal(80.0)),
+            bounds: NumericStateBounds::Between {
+                above: NumericStateThreshold::Literal(70.0.try_into().unwrap()),
+                below: NumericStateThreshold::Literal(80.0.try_into().unwrap()),
+            },
             value_template: None,
         });
 
@@ -731,7 +763,7 @@ mod tests {
             before: Some(TimeSpec::Fixed(
                 NaiveTime::from_hms_opt(23, 59, 59).unwrap(),
             )),
-            weekday: vec![],
+            weekday: None,
         });
 
         let ctx = EvalContext::new();
@@ -746,7 +778,7 @@ mod tests {
         let condition = Condition::Time(TimeCondition {
             after: None,
             before: None,
-            weekday: vec![WeekdaySpec::Mon],
+            weekday: Some(vec![WeekdaySpec::Mon]),
         });
 
         // Test with a known Monday
@@ -899,25 +931,6 @@ mod tests {
         // Change location
         set_state(&sm, "person.john", "work", HashMap::new());
         assert!(!evaluator.evaluate(&condition, &ctx).unwrap());
-    }
-
-    #[test]
-    fn test_is_truthy() {
-        assert!(is_truthy("true"));
-        assert!(is_truthy("True"));
-        assert!(is_truthy("yes"));
-        assert!(is_truthy("on"));
-        assert!(is_truthy("1"));
-        assert!(is_truthy("hello"));
-
-        assert!(!is_truthy("false"));
-        assert!(!is_truthy("False"));
-        assert!(!is_truthy("no"));
-        assert!(!is_truthy("off"));
-        assert!(!is_truthy("0"));
-        assert!(!is_truthy("none"));
-        assert!(!is_truthy(""));
-        assert!(!is_truthy("   "));
     }
 
     #[test]

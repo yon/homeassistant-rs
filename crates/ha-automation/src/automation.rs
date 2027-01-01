@@ -89,7 +89,11 @@ pub struct AutomationConfig {
     pub triggers: Vec<Trigger>,
 
     /// Conditions that must be met
-    #[serde(default, alias = "condition")]
+    #[serde(
+        default,
+        alias = "condition",
+        deserialize_with = "crate::condition::config::deserialize_conditions"
+    )]
     pub conditions: Vec<Condition>,
 
     /// Actions to execute (raw JSON, handled by ha-script)
@@ -234,11 +238,7 @@ impl AutomationManager {
     pub fn load(&self, configs: Vec<AutomationConfig>) -> AutomationResult<()> {
         for config in configs {
             let automation = Automation::from_config(config);
-            info!(
-                "Loaded automation: {} ({})",
-                automation.display_name(),
-                automation.id
-            );
+            info!(automation_id = %automation.id, "Loaded automation");
             self.automations.insert(automation.id.clone(), automation);
         }
         Ok(())

@@ -3,6 +3,8 @@
 //! Main entry point for the Home Assistant Rust implementation.
 
 mod automation_engine;
+#[cfg(test)]
+mod automation_startup_tests;
 #[cfg(feature = "python")]
 mod light_control;
 mod services;
@@ -12,7 +14,10 @@ use ha_api::{
     auth::AuthState, config_flow::ConfigFlowHandler, frontend::FrontendConfig,
     persistent_notification, AppState,
 };
-use ha_automation::AutomationConfig;
+use ha_automation::{
+    condition::config::{normalize, ConfigError, PathPart, Schema},
+    AutomationConfig,
+};
 use ha_components::{register_system_log_services, SystemLog};
 use ha_config::CoreConfig;
 use ha_config_entries::ConfigEntries;
@@ -24,6 +29,7 @@ use ha_registries::{Registries, Storage};
 use ha_service_registry::{ServiceDescription, ServiceRegistry};
 use ha_state_store::StateStore;
 use ha_template::TemplateEngine;
+use serde::Deserialize;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -727,6 +733,25 @@ fn load_events_cache(config_dir: &std::path::Path) -> Option<Arc<serde_json::Val
     None
 }
 
+/// Classify failures from the shared YAML loader without exposing its input.
+fn config_load_category(error: &ha_config::ConfigError) -> &'static str {
+    use ha_config::ConfigError;
+
+    match error {
+        ConfigError::CircularInclude { .. } => "circular include",
+        ConfigError::DirectoryNotFound { .. } => "missing include directory",
+        ConfigError::EnvVarNotFound { .. } => "missing environment variable",
+        ConfigError::IncludeNotFound { .. } => "missing include file",
+        ConfigError::InvalidIncludePath { .. } => "invalid include path",
+        ConfigError::InvalidValue { .. } => "invalid configuration value",
+        ConfigError::ParseYaml { .. } => "invalid YAML",
+        ConfigError::ReadFile { .. } => "cannot read a configuration file",
+        ConfigError::SecretNotFound { .. } => "missing secret",
+        ConfigError::SecretsFileNotFound { .. } => "missing secrets file",
+        ConfigError::ValidationFailed { .. } => "configuration validation failed",
+    }
+}
+
 /// Load automations from configuration.yaml
 fn load_automations(config_dir: &Path) -> Vec<AutomationConfig> {
     let config_file = config_dir.join("configuration.yaml");
@@ -739,42 +764,58 @@ fn load_automations(config_dir: &Path) -> Vec<AutomationConfig> {
     // Load the full YAML with includes resolved
     let yaml = match ha_config::load_yaml(config_dir, "configuration.yaml") {
         Ok(yaml) => yaml,
-        Err(e) => {
-            warn!("Failed to load configuration.yaml: {}", e);
+        Err(error) => {
+            warn!(
+                error = config_load_category(&error),
+                "Failed to load configuration.yaml for automations"
+            );
             return Vec::new();
         }
     };
 
-    // Extract the automation key
-    let automation_value = match yaml.get("automation") {
-        Some(v) => v.clone(),
-        None => {
-            debug!("No 'automation' key in configuration.yaml");
-            return Vec::new();
-        }
-    };
-
-    // Handle both single automation and list of automations
-    let automations_array = if automation_value.is_sequence() {
-        automation_value
-    } else if automation_value.is_mapping() {
-        // Single automation, wrap in array
-        serde_yaml::Value::Sequence(vec![automation_value])
-    } else {
-        debug!("automation key is not a mapping or sequence");
+    let Some(automation) = yaml.get("automation") else {
+        debug!("No 'automation' key in configuration.yaml");
         return Vec::new();
     };
+    let entries = match automation {
+        serde_yaml::Value::Sequence(entries) => entries.as_slice(),
+        serde_yaml::Value::Mapping(_) => std::slice::from_ref(automation),
+        _ => {
+            debug!("automation key is not a mapping or sequence");
+            return Vec::new();
+        }
+    };
 
-    // Deserialize to Vec<AutomationConfig>
-    match serde_yaml::from_value::<Vec<AutomationConfig>>(automations_array) {
-        Ok(configs) => {
-            info!("Loaded {} automation(s) from configuration", configs.len());
-            configs
+    let mut configs = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match AutomationConfig::deserialize(entry) {
+            Ok(config) => configs.push(config),
+            Err(_) => {
+                let reason = automation_rejection_reason(entry);
+                warn!("Skipping automation[{index}]: {reason}");
+            }
         }
-        Err(e) => {
-            warn!("Failed to parse automations: {}", e);
-            Vec::new()
+    }
+    info!("Loaded {} automation(s) from configuration", configs.len());
+    configs
+}
+
+fn automation_rejection_reason(entry: &serde_yaml::Value) -> &'static str {
+    const GENERIC: &str = "invalid or unsupported automation configuration";
+    let Some(conditions) = entry.get("conditions").or_else(|| entry.get("condition")) else {
+        return GENERIC;
+    };
+    let Ok(input) = serde_json::Value::deserialize(conditions) else {
+        return GENERIC;
+    };
+
+    // Serde erases the checked error type. Ask the owner for its diagnostic path
+    // only after rejection, and never log the path, message, or input values.
+    match normalize(Schema::Conditions, &input) {
+        Err(ConfigError::Unsupported { path, .. }) if matches!(path.last(), Some(PathPart::Key(field)) if field == "for") => {
+            "state duration is not supported"
         }
+        _ => GENERIC,
     }
 }
 
@@ -803,8 +844,11 @@ fn load_input_helpers(config_dir: &Path, states: &StateStore) {
     // Load the full YAML with includes resolved
     let yaml = match ha_config::load_yaml(config_dir, "configuration.yaml") {
         Ok(yaml) => yaml,
-        Err(e) => {
-            warn!("Failed to load configuration.yaml for input helpers: {}", e);
+        Err(error) => {
+            warn!(
+                error = config_load_category(&error),
+                "Failed to load configuration.yaml for input helpers"
+            );
             return;
         }
     };
@@ -1256,8 +1300,11 @@ fn load_config(config_dir: &Path) -> CoreConfig {
                 );
                 cfg
             }
-            Err(e) => {
-                warn!("Failed to load configuration: {}. Using defaults.", e);
+            Err(error) => {
+                warn!(
+                    error = config_load_category(&error),
+                    "Failed to load configuration. Using defaults."
+                );
                 CoreConfig::default()
             }
         }
@@ -1282,7 +1329,7 @@ async fn load_and_start_automations(hass: &HomeAssistant, config_dir: &Path) {
     let automation_configs = load_automations(config_dir);
     if !automation_configs.is_empty() {
         // Create automation entities in state machine
-        for config in &automation_configs {
+        for (loaded_index, config) in automation_configs.iter().enumerate() {
             let automation_id = config
                 .id
                 .clone()
@@ -1290,8 +1337,8 @@ async fn load_and_start_automations(hass: &HomeAssistant, config_dir: &Path) {
             if !automation_id.is_empty() {
                 let entity_id = match EntityId::new("automation", &automation_id) {
                     Ok(id) => id,
-                    Err(e) => {
-                        warn!("Invalid automation ID '{}': {}", automation_id, e);
+                    Err(_) => {
+                        warn!(loaded_index, "Invalid automation entity ID");
                         continue;
                     }
                 };
@@ -1308,8 +1355,8 @@ async fn load_and_start_automations(hass: &HomeAssistant, config_dir: &Path) {
         // Load automations into the engine
         let manager = hass.automation_engine.manager();
         let manager_guard = manager.write().await;
-        if let Err(e) = manager_guard.load(automation_configs) {
-            warn!("Failed to load automations into engine: {}", e);
+        if manager_guard.load(automation_configs).is_err() {
+            warn!("Failed to load automations into engine");
         }
     }
 

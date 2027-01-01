@@ -4,6 +4,7 @@
 //! The executor is wired to core systems: ServiceRegistry, StateStore, EventBus,
 //! TemplateEngine, and ConditionEvaluator.
 
+use crate::action::config::{Branch, Executable};
 use crate::action::{Action, ChooseConditions, DelaySpec, RepeatConfig, RepeatCount};
 use ha_automation::{ConditionEvaluator, EvalContext, TriggerData};
 use ha_core::Context;
@@ -246,14 +247,22 @@ impl ScriptExecutor {
             debug!("Executing {} actions", actions.len());
 
             for (i, action_value) in actions.iter().enumerate() {
-                trace!("Executing action {}: {:?}", i, action_value);
+                trace!(action_index = i, "Executing action");
 
                 // Parse action
-                let action: Action = serde_json::from_value(action_value.clone())
-                    .map_err(|e| ScriptExecutorError::InvalidAction(e.to_string()))?;
+                let Some(action) = crate::action::config::executable_action(action_value)
+                    .map_err(ScriptExecutorError::InvalidAction)?
+                else {
+                    trace!("Skipping disabled condition step");
+                    continue;
+                };
 
                 // Execute based on action type
-                match self.execute_action(&action, ctx).await {
+                let result = match action {
+                    Executable::Action(action) => self.execute_action(&action, ctx).await,
+                    Executable::Branch(branch) => self.execute_branch(&branch, ctx).await,
+                };
+                match result {
                     Ok(ActionResult::Continue) => continue,
                     Ok(ActionResult::Stop) => return Ok(ctx.response.clone()),
                     Ok(ActionResult::StopWithResponse(response)) => return Ok(Some(response)),
@@ -314,17 +323,8 @@ impl ScriptExecutor {
                 }
                 self.execute_scene(scene, ctx).await
             }
-            Action::Choose(choose) => {
-                if !choose.enabled {
-                    return Ok(ActionResult::Continue);
-                }
-                self.execute_choose(choose, ctx).await
-            }
-            Action::If(if_action) => {
-                if !if_action.enabled {
-                    return Ok(ActionResult::Continue);
-                }
-                self.execute_if(if_action, ctx).await
+            Action::Choose(_) | Action::If(_) => {
+                unreachable!("the executor admits branches separately")
             }
             Action::Repeat(repeat) => {
                 if !repeat.enabled {
@@ -406,7 +406,7 @@ impl ScriptExecutor {
             }
         }
 
-        debug!("Calling service: {}.{}", domain, svc_name);
+        debug!("Calling service");
 
         let return_response = service.response_variable.is_some();
         let result = self
@@ -461,7 +461,7 @@ impl ScriptExecutor {
             }
         };
 
-        debug!("Delaying for {:?}", duration);
+        debug!("Delaying script");
         tokio::time::sleep(duration).await;
         Ok(ActionResult::Continue)
     }
@@ -509,7 +509,7 @@ impl ScriptExecutor {
         stop: &crate::action::StopAction,
         _ctx: &mut ExecutionContext,
     ) -> ScriptExecutorResult<ActionResult> {
-        debug!("Script stopped: {}", stop.stop);
+        debug!("Script stopped");
 
         if stop.error {
             return Err(ScriptExecutorError::Stopped(stop.stop.clone()));
@@ -532,7 +532,7 @@ impl ScriptExecutor {
             event_data.insert(key.clone(), rendered_value);
         }
 
-        debug!("Firing event: {}", event.event);
+        debug!("Firing script event");
 
         let ha_event = ha_core::Event::new(
             event.event.clone(),
@@ -550,7 +550,7 @@ impl ScriptExecutor {
         _ctx: &mut ExecutionContext,
     ) -> ScriptExecutorResult<ActionResult> {
         // Scene activation is done via scene.turn_on service
-        debug!("Activating scene: {}", scene.scene);
+        debug!("Activating scene");
 
         let service_data = serde_json::json!({
             "entity_id": scene.scene
@@ -564,50 +564,23 @@ impl ScriptExecutor {
         Ok(ActionResult::Continue)
     }
 
-    async fn execute_choose(
+    async fn execute_branch(
         &self,
-        choose: &crate::action::ChooseAction,
+        branch: &Branch<'_>,
         ctx: &mut ExecutionContext,
     ) -> ScriptExecutorResult<ActionResult> {
+        if !branch
+            .enabled(&self.template_engine, || ctx.to_template_vars())
+            .map_err(|error| ScriptExecutorError::Template(error.to_string()))?
+        {
+            return Ok(ActionResult::Continue);
+        }
         let eval_ctx = ctx.to_eval_context();
-
-        // Find first matching choice
-        for option in &choose.choose {
-            let matches = self.evaluate_choose_conditions(&option.conditions, &eval_ctx)?;
-
-            if matches {
-                debug!("Choose option matched, executing sequence");
-                self.execute(&option.sequence, ctx).await?;
-                return Ok(ActionResult::Continue);
-            }
-        }
-
-        // No match, execute default
-        if !choose.default.is_empty() {
-            debug!("No choose option matched, executing default");
-            self.execute(&choose.default, ctx).await?;
-        }
-
-        Ok(ActionResult::Continue)
-    }
-
-    async fn execute_if(
-        &self,
-        if_action: &crate::action::IfAction,
-        ctx: &mut ExecutionContext,
-    ) -> ScriptExecutorResult<ActionResult> {
-        let eval_ctx = ctx.to_eval_context();
-
-        let matches = self.evaluate_choose_conditions(&if_action.r#if, &eval_ctx)?;
-
-        if matches {
-            debug!("If condition matched, executing then");
-            self.execute(&if_action.then, ctx).await?;
-        } else if !if_action.r#else.is_empty() {
-            debug!("If condition didn't match, executing else");
-            self.execute(&if_action.r#else, ctx).await?;
-        }
-
+        let body = branch.select(
+            |error| ScriptExecutorError::InvalidAction(error.to_string()),
+            |guard| self.evaluate_choose_conditions(guard, &eval_ctx),
+        )?;
+        self.execute(body, ctx).await?;
         Ok(ActionResult::Continue)
     }
 
@@ -756,10 +729,10 @@ impl ScriptExecutor {
 
         for action_value in &parallel.parallel {
             // Wrap each action sequence in a vec if it's a single action
-            let actions = if action_value.is_array() {
-                action_value.as_array().unwrap().clone()
-            } else {
-                vec![action_value.clone()]
+            let actions = match action_value {
+                Value::Array(actions) => actions.clone(),
+                Value::Null => Vec::new(),
+                action => vec![action.clone()],
             };
             futures.push(actions);
         }
@@ -800,7 +773,7 @@ impl ScriptExecutor {
             None
         };
 
-        debug!("Wait for trigger (timeout: {:?})", timeout);
+        debug!("Waiting for trigger");
 
         if let Some(duration) = timeout {
             tokio::time::sleep(duration).await;
@@ -880,13 +853,10 @@ impl ScriptExecutor {
         eval_ctx: &EvalContext,
     ) -> ScriptExecutorResult<bool> {
         match conditions {
-            ChooseConditions::Template(template) => {
-                let result = self
-                    .template_engine
-                    .render_with_context(template, eval_ctx.to_template_context())
-                    .map_err(|e| ScriptExecutorError::Template(e.to_string()))?;
-                Ok(is_truthy(&result))
-            }
+            ChooseConditions::Template(template) => self
+                .condition_evaluator
+                .evaluate_template(template, eval_ctx)
+                .map_err(|e| ScriptExecutorError::Template(e.to_string())),
             ChooseConditions::List(conditions) => self
                 .condition_evaluator
                 .evaluate_all(conditions, eval_ctx)

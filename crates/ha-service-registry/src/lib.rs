@@ -168,7 +168,7 @@ impl ServiceRegistry {
     /// * `service_data` - Data to pass to the service
     /// * `context` - Context for tracking the call origin
     /// * `return_response` - Whether to return the service response
-    #[instrument(skip(self, service_data, context))]
+    #[instrument(skip_all)]
     pub async fn call(
         &self,
         domain: &str,
@@ -180,7 +180,7 @@ impl ServiceRegistry {
         let key = format!("{}.{}", domain, service);
 
         let registered = self.services.get(&key).ok_or_else(|| {
-            warn!(domain = %domain, service = %service, "Service not found");
+            warn!("Service not found");
             ServiceError::NotFound {
                 domain: domain.to_string(),
                 service: service.to_string(),
@@ -199,7 +199,7 @@ impl ServiceRegistry {
 
         let call = ServiceCall::new(domain, service, service_data, context);
 
-        debug!(domain = %domain, service = %service, "Calling service");
+        debug!("Calling registered service");
 
         let handler = registered.handler.clone();
         drop(registered); // Release the lock before calling the handler

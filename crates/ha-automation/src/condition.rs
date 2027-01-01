@@ -4,11 +4,14 @@
 //! All conditions must evaluate to true for actions to execute.
 
 use chrono::{NaiveTime, Weekday};
-use serde::{Deserialize, Serialize};
+use ha_core::EntityId;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::time::Duration;
 use thiserror::Error;
 
-use crate::trigger::{EntityIdSpec, NumericValue, StateMatch};
+use crate::trigger::{EntityIdSpec, StateMatch};
+
+pub mod config;
 
 /// Condition errors
 #[derive(Debug, Error)]
@@ -24,6 +27,12 @@ pub enum ConditionError {
 
     #[error("Invalid state value: {0}")]
     InvalidState(String),
+
+    #[error("No native evaluator for device condition in domain {0}")]
+    UnsupportedDevice(String),
+
+    #[error("The native evaluator does not support state duration")]
+    UnsupportedStateDuration,
 }
 
 /// Result type for condition operations
@@ -109,9 +118,100 @@ pub struct StateCondition {
     )]
     pub r#for: Option<Duration>,
 
-    /// Match using regex pattern
-    #[serde(default)]
+    /// Native regex matching. The Home Assistant configuration schema does not admit this option.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub match_regex: bool,
+}
+
+/// A finite literal threshold in a numeric state condition.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct FiniteThreshold(f64);
+
+impl TryFrom<f64> for FiniteThreshold {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if value.is_finite() {
+            Ok(Self(value))
+        } else {
+            Err("nonfinite numeric state threshold")
+        }
+    }
+}
+
+impl From<FiniteThreshold> for f64 {
+    fn from(value: FiniteThreshold) -> Self {
+        value.0
+    }
+}
+
+/// Numeric state threshold, either a literal or a reference to another entity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NumericStateThreshold {
+    Literal(FiniteThreshold),
+    Entity(EntityId),
+}
+
+/// At least one strict threshold is required to evaluate a numeric state condition.
+#[derive(Debug, Clone)]
+pub enum NumericStateBounds {
+    Above(NumericStateThreshold),
+    Below(NumericStateThreshold),
+    Between {
+        above: NumericStateThreshold,
+        below: NumericStateThreshold,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+struct NumericStateBoundFields<T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    above: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    below: Option<T>,
+}
+
+impl NumericStateBounds {
+    pub(crate) fn from_fields(
+        above: Option<NumericStateThreshold>,
+        below: Option<NumericStateThreshold>,
+    ) -> Result<Self, &'static str> {
+        match (above, below) {
+            (Some(above), Some(below)) => Ok(Self::Between { above, below }),
+            (Some(above), None) => Ok(Self::Above(above)),
+            (None, Some(below)) => Ok(Self::Below(below)),
+            (None, None) => Err("at least one of ['below', 'above'] is required"),
+        }
+    }
+
+    pub(crate) fn fields(
+        &self,
+    ) -> (
+        Option<&NumericStateThreshold>,
+        Option<&NumericStateThreshold>,
+    ) {
+        match self {
+            Self::Above(above) => (Some(above), None),
+            Self::Below(below) => (None, Some(below)),
+            Self::Between { above, below } => (Some(above), Some(below)),
+        }
+    }
+}
+
+impl Serialize for NumericStateBounds {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (above, below) = self.fields();
+        NumericStateBoundFields { above, below }.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for NumericStateBounds {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let NumericStateBoundFields { above, below } = Deserialize::deserialize(deserializer)?;
+        Self::from_fields(above, below).map_err(serde::de::Error::custom)
+    }
 }
 
 /// Numeric state condition - check numeric thresholds
@@ -124,13 +224,9 @@ pub struct NumericStateCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attribute: Option<String>,
 
-    /// Value must be above this
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub above: Option<NumericValue>,
-
-    /// Value must be below this
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub below: Option<NumericValue>,
+    /// Required bounds, serialized as the existing flat `above` and `below` keys.
+    #[serde(flatten)]
+    pub bounds: NumericStateBounds,
 
     /// Template to extract value
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,37 +244,136 @@ pub struct TimeCondition {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<TimeSpec>,
 
-    /// Only on these weekdays
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub weekday: Vec<WeekdaySpec>,
+    /// A missing filter allows any day; a present empty filter matches no day.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_weekday_selection",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub weekday: Option<Vec<WeekdaySpec>>,
+}
+
+fn deserialize_weekday_selection<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<WeekdaySpec>>, D::Error> {
+    deserialize_weekdays(deserializer).map(Some)
+}
+
+fn deserialize_weekdays<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<WeekdaySpec>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Selection {
+        Single(WeekdaySpec),
+        List(Vec<WeekdaySpec>),
+    }
+
+    Ok(match Option::<Selection>::deserialize(deserializer)? {
+        Some(Selection::Single(day)) => vec![day],
+        Some(Selection::List(days)) => days,
+        None => Vec::new(),
+    })
 }
 
 /// Sun condition - check sun position
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "SunConfig", into = "SunConfig")]
 pub struct SunCondition {
-    /// Must be after sunrise/sunset
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub after: Option<SunPosition>,
+    bounds: SunBounds,
 
     /// Offset after the after position (seconds, can be negative)
-    #[serde(
-        skip_serializing_if = "Option::is_none",
-        default,
-        with = "crate::trigger::option_signed_duration_serde"
-    )]
     pub after_offset: Option<i64>,
 
-    /// Must be before sunrise/sunset
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub before: Option<SunPosition>,
-
     /// Offset before the before position (seconds, can be negative)
+    pub before_offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SunBounds {
+    After(SunPosition),
+    Before(SunPosition),
+    Between {
+        after: SunPosition,
+        before: SunPosition,
+    },
+}
+
+impl SunCondition {
+    pub(crate) fn bounds(&self) -> (Option<SunPosition>, Option<SunPosition>) {
+        match self.bounds {
+            SunBounds::After(after) => (Some(after), None),
+            SunBounds::Before(before) => (None, Some(before)),
+            SunBounds::Between { after, before } => (Some(after), Some(before)),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SunConfig {
+    #[serde(
+        default,
+        deserialize_with = "deserialize_sun_position",
+        skip_serializing_if = "Option::is_none"
+    )]
+    after: Option<SunPosition>,
+
     #[serde(
         skip_serializing_if = "Option::is_none",
         default,
         with = "crate::trigger::option_signed_duration_serde"
     )]
-    pub before_offset: Option<i64>,
+    after_offset: Option<i64>,
+
+    #[serde(
+        default,
+        deserialize_with = "deserialize_sun_position",
+        skip_serializing_if = "Option::is_none"
+    )]
+    before: Option<SunPosition>,
+
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        default,
+        with = "crate::trigger::option_signed_duration_serde"
+    )]
+    before_offset: Option<i64>,
+}
+
+fn deserialize_sun_position<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SunPosition>, D::Error> {
+    SunPosition::deserialize(deserializer).map(Some)
+}
+
+impl TryFrom<SunConfig> for SunCondition {
+    type Error = &'static str;
+
+    fn try_from(value: SunConfig) -> Result<Self, Self::Error> {
+        let bounds = match (value.after, value.before) {
+            (Some(after), Some(before)) => SunBounds::Between { after, before },
+            (Some(after), None) => SunBounds::After(after),
+            (None, Some(before)) => SunBounds::Before(before),
+            (None, None) => return Err("at least one of ['before', 'after'] is required"),
+        };
+        Ok(Self {
+            bounds,
+            after_offset: value.after_offset,
+            before_offset: value.before_offset,
+        })
+    }
+}
+
+impl From<SunCondition> for SunConfig {
+    fn from(condition: SunCondition) -> Self {
+        let (after, before) = condition.bounds();
+        Self {
+            after,
+            after_offset: condition.after_offset,
+            before,
+            before_offset: condition.before_offset,
+        }
+    }
 }
 
 /// Zone condition - check entity location
@@ -223,7 +418,26 @@ pub struct OrCondition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NotCondition {
     /// Condition to negate
+    #[serde(
+        rename = "conditions",
+        serialize_with = "serialize_negated",
+        deserialize_with = "deserialize_negated"
+    )]
     pub condition: Box<Condition>,
+}
+
+fn serialize_negated<S: Serializer>(
+    condition: &Condition,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    [condition].serialize(serializer)
+}
+
+fn deserialize_negated<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Box<Condition>, D::Error> {
+    let [condition] = <[Box<Condition>; 1]>::deserialize(deserializer)?;
+    Ok(condition)
 }
 
 /// Device condition - integration-specific
@@ -235,12 +449,9 @@ pub struct DeviceCondition {
     /// Integration domain
     pub domain: String,
 
-    /// Condition type (integration-specific)
-    pub r#type: String,
-
-    /// Additional data
+    /// Integration-owned options, including its condition type if supplied.
     #[serde(flatten)]
-    pub data: serde_json::Value,
+    pub data: serde_json::Map<String, serde_json::Value>,
 }
 
 // --- Supporting types ---
@@ -316,12 +527,16 @@ mod tests {
         }"#;
 
         let condition: Condition = serde_json::from_str(json).unwrap();
-        if let Condition::NumericState(c) = condition {
-            assert!(matches!(c.above, Some(NumericValue::Literal(70.0))));
-            assert!(matches!(c.below, Some(NumericValue::Literal(80.0))));
-        } else {
-            panic!("Expected NumericState condition");
-        }
+        assert!(matches!(
+            condition,
+            Condition::NumericState(NumericStateCondition {
+                bounds: NumericStateBounds::Between {
+                    above: NumericStateThreshold::Literal(FiniteThreshold(70.0)),
+                    below: NumericStateThreshold::Literal(FiniteThreshold(80.0)),
+                },
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -335,7 +550,7 @@ mod tests {
 
         let condition: Condition = serde_json::from_str(json).unwrap();
         if let Condition::Time(c) = condition {
-            assert_eq!(c.weekday.len(), 3);
+            assert_eq!(c.weekday.as_ref().map(Vec::len), Some(3));
         } else {
             panic!("Expected Time condition");
         }

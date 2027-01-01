@@ -13,8 +13,9 @@ ha-state-store = { workspace = true }
 ha-template = { workspace = true }
 
 # Serialization
+minijinja = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order"] }
 
 # Async
 tokio = { workspace = true, features = ["sync", "time"] }

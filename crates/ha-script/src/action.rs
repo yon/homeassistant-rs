@@ -3,7 +3,10 @@
 //! Actions are the building blocks of scripts. Each action performs a specific
 //! task like calling a service, waiting, or evaluating conditions.
 
+use ha_automation::condition::config::deserialize_conditions;
 use ha_automation::{Condition, Trigger};
+
+pub mod config;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashMap;
 use std::time::Duration;
@@ -24,6 +27,19 @@ where
         StringOrVec::String(s) => Ok(vec![s]),
         StringOrVec::Vec(v) => Ok(v),
     }
+}
+
+// Script bodies accept an explicit list, one action or null (an empty body).
+fn script_list<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use serde_json::Value;
+    Ok(match Value::deserialize(deserializer)? {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items,
+        item => vec![item],
+    })
 }
 
 /// Target specification for service calls
@@ -136,6 +152,7 @@ pub struct ServiceAction {
     pub alias: Option<String>,
 
     /// Service to call (e.g., "light.turn_on")
+    #[serde(alias = "action", alias = "service_template")]
     pub service: String,
 
     /// Target entities/devices/areas
@@ -277,13 +294,22 @@ pub struct VariablesAction {
 
 /// Choose action (if/elseif/else)
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChooseAction {
+#[serde(deny_unknown_fields)]
+pub struct ChooseAction<C = ChooseConditions> {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
 
+    /// Editor note
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
+    /// Whether to continue after an error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continue_on_error: Option<bool>,
+
     /// Choices (condition -> sequence pairs)
-    pub choose: Vec<ChooseOption>,
+    pub choose: Vec<ChooseOption<C>>,
 
     /// Default sequence if no conditions match
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -296,23 +322,51 @@ pub struct ChooseAction {
 
 /// A single option in a choose action
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChooseOption {
+#[serde(deny_unknown_fields)]
+pub struct ChooseOption<C = ChooseConditions> {
+    /// Optional alias
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+
+    /// Editor note
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
     /// Conditions that must be true (can also be a template string)
-    #[serde(default)]
-    pub conditions: ChooseConditions,
+    pub conditions: C,
 
     /// Actions to execute if conditions match
     pub sequence: Vec<serde_json::Value>,
 }
 
 /// Conditions for a choose option
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ChooseConditions {
     /// Template string shorthand
     Template(String),
     /// List of conditions
     List(Vec<Condition>),
+}
+
+impl<'de> Deserialize<'de> for ChooseConditions {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let input = serde_json::Value::deserialize(deserializer)?;
+        Self::try_from(&input).map_err(serde::de::Error::custom)
+    }
+}
+
+impl TryFrom<&serde_json::Value> for ChooseConditions {
+    type Error = String;
+
+    fn try_from(input: &serde_json::Value) -> Result<Self, Self::Error> {
+        let conditions = deserialize_conditions(input).map_err(|error| error.to_string())?;
+        // Keep scalar templates on the existing branch truth evaluation path.
+        Ok(match input {
+            serde_json::Value::String(source) => Self::Template(source.clone()),
+            _ => Self::List(conditions),
+        })
+    }
 }
 
 impl Default for ChooseConditions {
@@ -323,13 +377,22 @@ impl Default for ChooseConditions {
 
 /// If action
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct IfAction {
+#[serde(deny_unknown_fields)]
+pub struct IfAction<C = ChooseConditions> {
     /// Optional alias
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
 
+    /// Editor note
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+
+    /// Whether to continue after an error
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continue_on_error: Option<bool>,
+
     /// Condition(s) to evaluate
-    pub r#if: ChooseConditions,
+    pub r#if: C,
 
     /// Actions if condition is true
     pub then: Vec<serde_json::Value>,
@@ -360,26 +423,32 @@ pub struct RepeatAction {
 
 /// Repeat configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum RepeatConfig {
     /// Count-based repeat
     Count {
         count: RepeatCount,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
     /// For-each repeat
     ForEach {
         for_each: serde_json::Value,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
     /// While repeat
     While {
+        #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
         r#while: Vec<Condition>,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
     /// Until repeat
     Until {
+        #[serde(deserialize_with = "ha_automation::condition::config::deserialize_conditions")]
         until: Vec<Condition>,
+        #[serde(deserialize_with = "script_list")]
         sequence: Vec<serde_json::Value>,
     },
 }
@@ -400,6 +469,7 @@ pub struct SequenceAction {
     pub alias: Option<String>,
 
     /// Actions to execute
+    #[serde(deserialize_with = "script_list")]
     pub sequence: Vec<serde_json::Value>,
 
     /// Whether enabled
@@ -415,6 +485,7 @@ pub struct ParallelAction {
     pub alias: Option<String>,
 
     /// Actions to execute in parallel
+    #[serde(deserialize_with = "script_list")]
     pub parallel: Vec<serde_json::Value>,
 
     /// Whether enabled
