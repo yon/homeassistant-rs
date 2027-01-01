@@ -47,7 +47,7 @@ pub struct Issue {
 }
 
 impl Issue {
-    /// Describe an unexpected key using the accepted keys of its owning schema.
+    /// Describe an unexpected draft key using suggestions from its owning schema.
     pub fn extra_key<'a>(
         parent: &[PathPart],
         key: &str,
@@ -58,7 +58,8 @@ impl Issue {
         let key_chars: Vec<_> = key.chars().collect();
         let mut candidates: Vec<_> = allowed
             .into_iter()
-            .filter(|name| *name != key)
+            // Both draft schemas remove the frontend-only note from their suggestions.
+            .filter(|name| *name != key && *name != "note")
             .filter_map(|name| {
                 let name_chars: Vec<_> = name.chars().collect();
                 let size = key_chars.len() + name_chars.len();

@@ -1,10 +1,11 @@
 //! Raw JSON input for draft validation. Object order belongs to the source.
 
-use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserializer, Serialize, Serializer};
 use serde_json::Number;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 
 /// Draft fields in first occurrence order, with each key's last value.
 #[derive(Debug, Clone)]
@@ -117,8 +118,18 @@ impl DraftInput {
     /// data. Integer `-0` is zero; decimal and exponent forms round directly to
     /// finite `f64` values.
     pub fn from_json(source: &str) -> Result<Self, serde_json::Error> {
-        let mut numbers = DraftNumbers::new(number_tokens(source));
-        let mut decoder = serde_json::Deserializer::from_str(source);
+        let draft = Self::decode(source, source);
+        if let Err(error) = &draft {
+            if let Some(syntax) = retry_number_syntax(source, error) {
+                return Self::decode(&syntax, source);
+            }
+        }
+        draft
+    }
+
+    fn decode(syntax: &str, source: &str) -> Result<Self, serde_json::Error> {
+        let mut numbers = DraftNumbers::new(number_spans(source).map(|span| &source[span]));
+        let mut decoder = serde_json::Deserializer::from_str(syntax);
         let draft = NodeVisitor(&mut numbers)
             .deserialize(&mut decoder)
             .and_then(|draft| decoder.end().map(|()| draft));
@@ -168,7 +179,7 @@ impl DraftInput {
 
 // Borrow candidate number spans without parsing the JSON structure. Serde
 // still checks strings, number syntax, object and array structure, and depth.
-fn number_tokens(source: &str) -> impl Iterator<Item = &str> {
+fn number_spans(source: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut bytes = source.bytes().enumerate().peekable();
     std::iter::from_fn(move || {
         while let Some((start, byte)) = bytes.next() {
@@ -196,13 +207,60 @@ fn number_tokens(source: &str) -> impl Iterator<Item = &str> {
                         Some(_) => continue,
                         None => source.len(),
                     };
-                    return Some(&source[start..end]);
+                    return Some(start..end);
                 }
                 _ => {}
             }
         }
         None
     })
+}
+
+fn retry_number_syntax(source: &str, error: &serde_json::Error) -> Option<String> {
+    if !error.is_syntax() {
+        return None;
+    }
+    // Serde classifies numeric overflow as syntax. Check the token at its
+    // byte position instead of depending on the wording of the error.
+    let line_start = source
+        .split_inclusive('\n')
+        .take(error.line().checked_sub(1)?)
+        .map(str::len)
+        .sum::<usize>();
+    let offset = line_start + error.column().checked_sub(1)?;
+    let mut spans = number_spans(source).skip_while(|span| span.end <= offset);
+    let first = spans.next()?;
+    if !first.contains(&offset) || !needs_number_placeholder(&source[first.clone()]) {
+        return None;
+    }
+
+    // Only the syntax decoder sees the placeholders. Preserve the byte
+    // positions and float visits; DraftNumbers still reads the original tokens.
+    let mut syntax = source.as_bytes().to_vec();
+    let rest = spans.filter(|span| needs_number_placeholder(&source[span.clone()]));
+    for span in std::iter::once(first).chain(rest) {
+        let (float, padding) = syntax[span].split_at_mut(3);
+        float.copy_from_slice(b"0.0");
+        padding.fill(b' ');
+    }
+    // Each edit replaced ASCII number characters with ASCII.
+    String::from_utf8(syntax).ok()
+}
+
+fn needs_number_placeholder(token: &str) -> bool {
+    is_decimal(token)
+        && serde_json::from_str::<Number>(token).is_err()
+        && draft_decimal(token).is_some()
+        // Validate the complete scalar without asking Serde to convert it.
+        && serde_json::from_str::<IgnoredAny>(token).is_ok()
+}
+
+fn is_decimal(token: &str) -> bool {
+    token.contains(['.', 'e', 'E'])
+}
+
+fn draft_decimal(token: &str) -> Option<Number> {
+    token.parse::<f64>().ok().and_then(Number::from_f64)
 }
 
 fn is_wide_integer(token: &str) -> bool {
@@ -240,7 +298,7 @@ impl<'a, I: Iterator<Item = &'a str>> DraftNumbers<I> {
             let wide = is_wide_integer(token);
             self.wide_integer |= wide;
             // Serde also sends out-of-range integers and integer -0 to visit_f64.
-            wide || *token == "-0" || token.contains(['.', 'e', 'E'])
+            wide || *token == "-0" || is_decimal(token)
         })
     }
 
@@ -251,7 +309,7 @@ impl<'a, I: Iterator<Item = &'a str>> DraftNumbers<I> {
                 None
             }
             Some("-0") => Some(0.into()),
-            Some(token) => token.parse::<f64>().ok().and_then(Number::from_f64),
+            Some(token) => draft_decimal(token),
             None => None,
         };
         if let Some(number) = number {

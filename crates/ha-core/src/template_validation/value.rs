@@ -263,7 +263,8 @@ fn sequence(items: &[Value<'_>], open: char, close: char, text: &mut String) {
     text.push(close);
 }
 
-pub(crate) fn quoted(value: &str, text: &mut String) {
+/// Append the Python-style quoted representation of a string.
+pub fn quoted(value: &str, text: &mut String) {
     let quote = if value.contains('\'') && !value.contains('"') {
         '"'
     } else {

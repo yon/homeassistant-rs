@@ -172,3 +172,86 @@ fn float_overflow_never_becomes_a_checked_draft_number() {
         assert!(DraftInput::from_json(source).is_err(), "{source}");
     }
 }
+
+fn opaque_condition_payload(number: &str) -> String {
+    format!(r#"{{"condition":"test.custom","payload":[{number}]}}"#)
+}
+
+fn opaque_condition_payload_bits(number: &str) -> Option<u64> {
+    let source = opaque_condition_payload(number);
+    let draft = DraftInput::from_json(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
+    let payload = draft.as_object().unwrap().get("payload").unwrap();
+    float_bits(&payload.as_array().unwrap()[0])
+}
+
+#[test]
+fn an_upper_edge_decimal_in_an_opaque_condition_rounds_to_max_finite() {
+    // This spelling is above the exact f64::MAX value but below the overflow midpoint.
+    assert_eq!(
+        opaque_condition_payload_bits("1.7976931348623158e308"),
+        Some(f64::MAX.to_bits()),
+    );
+}
+
+#[test]
+fn a_negative_edge_decimal_keeps_its_sign_and_finite_magnitude() {
+    assert_eq!(
+        opaque_condition_payload_bits("-1.7976931348623158e308"),
+        Some((-f64::MAX).to_bits()),
+    );
+}
+
+#[test]
+fn rescaling_the_significand_does_not_change_the_upper_edge_value() {
+    assert_eq!(
+        opaque_condition_payload_bits("17976931348623158e292"),
+        Some(f64::MAX.to_bits()),
+    );
+}
+
+#[test]
+fn the_next_decimal_beyond_the_finite_rounding_boundary_is_rejected() {
+    for number in ["1.7976931348623159e308", "17976931348623159e292"] {
+        let source = opaque_condition_payload(number);
+        DraftInput::from_json(&source).expect_err(&source);
+    }
+}
+
+#[test]
+fn near_limit_draft_numbers_still_require_complete_json_syntax() {
+    for number in ["1.7976931348623158e+", "01.7976931348623158e308"] {
+        let source = opaque_condition_payload(number);
+        let error = DraftInput::from_json(&source).expect_err(&source);
+        assert!(error.is_syntax(), "{source}: {error}");
+    }
+
+    let source = format!(
+        "{} true",
+        opaque_condition_payload("1.7976931348623157e308")
+    );
+    let error = DraftInput::from_json(&source).expect_err(&source);
+    assert!(
+        error.to_string().starts_with("trailing characters"),
+        "{error}"
+    );
+}
+
+#[test]
+fn draft_number_decoding_keeps_the_json_container_depth_limit() {
+    // The JSON reader accepts 127 containers and refuses the 128th.
+    // This is separate from the later condition and script validation limit.
+    let within_limit = format!(
+        "{}1.7976931348623157e308{}",
+        "[".repeat(127),
+        "]".repeat(127),
+    );
+    DraftInput::from_json(&within_limit).expect("the last permitted container must parse");
+
+    let over_limit = format!("[{within_limit}]");
+    let error =
+        DraftInput::from_json(&over_limit).expect_err("the 128th container must be refused");
+    assert!(
+        error.is_syntax() && error.to_string().starts_with("recursion limit exceeded"),
+        "{error}",
+    );
+}

@@ -90,3 +90,39 @@ fn continue_on_error_is_boolean_only_and_belongs_to_the_script_action() {
                 "message":"not a valid option"}]),
     );
 }
+
+#[test]
+fn script_action_enabled_list_escapes_nonprintable_unicode() {
+    let input = r#"[{"if":[],"then":[],"enabled":["\u0085"]}]"#;
+    assert_eq!(
+        diagnostics(input),
+        json!([{"path":[0,"enabled"], "code":null, "message":r"invalid boolean value ['\x85']"}]),
+    );
+}
+
+#[test]
+fn script_action_enabled_mapping_escapes_nonprintable_keys_and_values() {
+    let input = r#"[{"if":[],"then":[],"enabled":{"\u00a0":"\u2028"}}]"#;
+    assert_eq!(
+        diagnostics(input),
+        json!([{"path":[0,"enabled"], "code":null,
+            "message":r"invalid boolean value {'\xa0': '\u2028'}"}]),
+    );
+}
+
+#[test]
+fn diagnostic_strings_keep_printable_unicode_and_stock_escapes_in_scripts() {
+    let readable = json!(["café 😺", "it's", "both'\"\\\t\n\r\u{7f}"]);
+    let input = json!([
+        {"if":[], "then":[], "enabled":readable},
+        {"if":[{"condition":"and", "conditions":[], "enabled":readable}], "then":[]},
+    ]);
+    let message = r#"invalid boolean value ['café 😺', "it's", 'both\'"\\\t\n\r\x7f']"#;
+    assert_eq!(
+        diagnostics(&input.to_string()),
+        json!([
+            {"path":[0,"enabled"], "code":null, "message":message},
+            {"path":[1,"if",0,"enabled"], "code":null, "message":message},
+        ]),
+    );
+}

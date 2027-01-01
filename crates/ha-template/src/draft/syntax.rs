@@ -5,7 +5,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::{Error, ErrorKind};
 use std::fmt::{self, Write};
 
-use super::{number, DraftValidationError};
+use super::{number, DraftValidationError, LexToken};
 
 pub(super) struct Parsed<'a> {
     pub(super) source: &'a str,
@@ -22,7 +22,11 @@ pub(super) fn parse<'a>(
     Ok(Parsed { source, tree })
 }
 
-pub(super) fn parse_error(source: &str, error: &Error) -> DraftValidationError {
+pub(super) fn parse_error(
+    source: &str,
+    error: &Error,
+    tokens: Vec<LexToken<'_>>,
+) -> DraftValidationError {
     if error.kind() == ErrorKind::SyntaxError {
         // MiniJinja rejects these lists before it can return a call AST.
         // This exact parser detail only comes from parsing call arguments.
@@ -30,7 +34,7 @@ pub(super) fn parse_error(source: &str, error: &Error) -> DraftValidationError {
             return invalid_call();
         }
         if number::is_number_lex_error(error) {
-            if let Err(issue) = number::check(source) {
+            if let Err(issue) = number::check(source, tokens) {
                 return issue;
             }
         }

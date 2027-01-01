@@ -258,3 +258,18 @@ fn if_reports_the_enabled_template_alongside_branch_templates_in_source_order() 
         ]})
     );
 }
+
+#[test]
+fn script_action_suggests_alias_but_not_the_removed_note_field() {
+    assert_issues(
+        r#"[{"if":[],"then":[],"note":"front end","nott":"typo","aliass":"typo"}]"#,
+        &json!([
+            extra("nott"),
+            issue(
+                "aliass",
+                Some("extra_keys_not_allowed"),
+                "not a valid option, did you mean 'alias'?",
+            ),
+        ]),
+    );
+}

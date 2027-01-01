@@ -1,9 +1,10 @@
 //! Scalar conversions shared by condition and script draft schemas.
 
 use ha_core::draft_input::{DraftInput, DraftKind};
-use ha_core::template_validation::{python_json_number_text, python_whitespace};
+use ha_core::template_validation::{
+    python_json_number_text, python_whitespace, write_python_quoted,
+};
 use ha_template::{validate_draft, DraftValidationError};
-use std::fmt::Write;
 
 /// The checked alternatives for a draft field that accepts a boolean or template.
 #[derive(Debug)]
@@ -96,25 +97,7 @@ pub(super) fn display(input: &DraftInput) -> String {
 }
 
 fn quote(text: &str) -> String {
-    let delimiter = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(delimiter);
-    for ch in text.chars() {
-        match ch {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ch if ch == delimiter || ch == '\\' => {
-                out.push('\\');
-                out.push(ch);
-            }
-            ch if ch.is_ascii_control() => write!(out, "\\x{:02x}", u32::from(ch)).unwrap(),
-            ch => out.push(ch),
-        }
-    }
-    out.push(delimiter);
+    let mut out = String::new();
+    write_python_quoted(text, &mut out);
     out
 }

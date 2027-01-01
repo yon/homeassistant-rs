@@ -1,6 +1,7 @@
 //! Side effect free validation of a Home Assistant template draft.
 
-use minijinja::machinery::{ast, Span};
+use minijinja::machinery::{ast, Span, Token};
+use minijinja::value::ValueKind;
 use thiserror::Error;
 
 use self::constant::{truth, Unfolded};
@@ -9,6 +10,7 @@ mod catalog;
 mod constant;
 mod keywords;
 mod number;
+pub(crate) mod string;
 mod syntax;
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -21,19 +23,60 @@ pub enum DraftValidationError {
     Unsupported(String),
 }
 
+pub(crate) type LexToken<'s> = Result<(Token<'s>, Span), minijinja::Error>;
+
+pub(crate) enum StringIssue {
+    Lexer(DraftValidationError),
+    Stock(DraftValidationError),
+}
+
+fn competing_syntax() -> DraftValidationError {
+    DraftValidationError::Unsupported("template string escape with competing syntax errors".into())
+}
+
 /// Check template grammar and the supported compile-time decisions.
 ///
 /// This leaves runtime lookups, including function calls, unresolved. It never
 /// renders, instantiates a rendering environment, or loads other templates.
-pub fn validate_draft(source: &str) -> Result<(), DraftValidationError> {
-    let parsed = syntax::parse(source, "<string>", Default::default(), Default::default())
-        .map_err(|error| syntax::parse_error(source, &error))?;
-    number::check(parsed.source)?;
+pub(crate) fn validate_draft(
+    source: &str,
+    strings: string::Strings<'_>,
+    tokens: Vec<LexToken<'_>>,
+    string_issue: Option<StringIssue>,
+) -> Result<(), DraftValidationError> {
+    let parsed = match syntax::parse(source, "<string>", Default::default(), Default::default()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return Err(match string_issue {
+                Some(StringIssue::Lexer(issue))
+                    if error.kind() == minijinja::ErrorKind::BadEscape =>
+                {
+                    issue
+                }
+                Some(_) => competing_syntax(),
+                None => syntax::parse_error(source, &error, tokens),
+            })
+        }
+    };
+    if let Err(error) = number::check(parsed.source, tokens) {
+        return Err(if string_issue.is_some() {
+            competing_syntax()
+        } else {
+            error
+        });
+    }
+    if let Some(StringIssue::Stock(issue) | StringIssue::Lexer(issue)) = string_issue {
+        return Err(issue);
+    }
     // The public draft entry bounds syntax before parsing. Check call grammar
     // on the whole AST before compiler checks can skip a branch.
+    let constants = constant::Constants {
+        source: parsed.source,
+        strings,
+    };
     let walk = Walk {
         frame: Frame::CallSyntax,
-        source: parsed.source,
+        constants: &constants,
         loop_body: false,
     };
     walk.statement(&parsed.tree)?;
@@ -66,7 +109,7 @@ enum Frame {
 #[derive(Clone, Copy)]
 struct Walk<'a> {
     frame: Frame,
-    source: &'a str,
+    constants: &'a constant::Constants<'a>,
     loop_body: bool,
 }
 
@@ -119,7 +162,7 @@ impl Walk<'_> {
                 let frame = self.with_frame(Frame::Required).compiler_scope(false);
                 frame.expression(&node.enabled)?;
                 if matches!(frame.frame, Frame::Keywords { .. })
-                    && truth(&node.enabled, self.source).is_err()
+                    && truth(&node.enabled, self.constants).is_err()
                 {
                     // A dynamic evaluation context changes where stock can fold.
                     frame.uncertain_emission().statements(&node.body)
@@ -161,13 +204,13 @@ impl Walk<'_> {
             Stmt::Macro(node) => self.syntax_only(MACRO, || self.macro_body(node)),
             Stmt::Set(node) => {
                 if !matches!(self.frame, Frame::CallSyntax) {
-                    assignment_target(&node.target, self.source, node.span(), false)?;
+                    assignment_target(&node.target, self.constants.source, node.span(), false)?;
                 }
                 self.expression(&node.expr)
             }
             Stmt::SetBlock(node) => {
                 if !matches!(self.frame, Frame::CallSyntax) {
-                    assignment_target(&node.target, self.source, node.span(), false)?;
+                    assignment_target(&node.target, self.constants.source, node.span(), false)?;
                 }
                 let frame = self.with_frame(Frame::Required).compiler_scope(false);
                 frame.statements(&node.body)?;
@@ -214,7 +257,7 @@ impl Walk<'_> {
             Expr::Call(node) => self.call(node),
             Expr::Compare(node) => {
                 let frame = if matches!(self.frame, Frame::Keywords { uncertain: false }) {
-                    match constant::comparison(node, self.source) {
+                    match constant::comparison(node, self.constants) {
                         Ok(_) => return Ok(()),
                         Err(Unfolded::Unproven) if node.ops.len() > 1 => self.uncertain_emission(),
                         Err(_) => self,
@@ -224,6 +267,13 @@ impl Walk<'_> {
                 };
                 frame.expression(&node.expr)?;
                 frame.expressions(node.ops.iter().map(|op| &op.expr))
+            }
+            Expr::Const(node)
+                if matches!(self.frame, Frame::CallSyntax)
+                    && node.value.kind() == ValueKind::String
+                    && self.constants.strings.get(node.span()).is_none() =>
+            {
+                Err(string::unverified())
             }
             Expr::Const(_) | Expr::Var(_) => Ok(()),
             Expr::Filter(node) => {
@@ -270,7 +320,7 @@ impl Walk<'_> {
             ast::BinOpKind::ScOr => true,
             _ => return self.expressions([&node.left, &node.right]),
         };
-        let left = truth(&node.left, self.source);
+        let left = truth(&node.left, self.constants);
         if left == Ok(short_circuit) {
             return Ok(());
         }
@@ -293,12 +343,12 @@ impl Walk<'_> {
     fn if_expression(self, node: &ast::IfExpr<'_>) -> Result<(), DraftValidationError> {
         let mut frame = self.with_frame(Frame::Deferred);
         if matches!(self.frame, Frame::Keywords { uncertain: false }) {
-            let value = match truth(&node.test_expr, self.source) {
-                Ok(true) => truth(&node.true_expr, self.source),
+            let value = match truth(&node.test_expr, self.constants) {
+                Ok(true) => truth(&node.true_expr, self.constants),
                 Ok(false) => node
                     .false_expr
                     .as_ref()
-                    .map_or(Err(Unfolded::Runtime), |expr| truth(expr, self.source)),
+                    .map_or(Err(Unfolded::Runtime), |expr| truth(expr, self.constants)),
                 Err(reason) => Err(reason),
             };
             match value {
@@ -318,10 +368,10 @@ impl Walk<'_> {
         // Stock may evaluate a filter or test with constant inputs. Do not run
         // it here or guess whether the optimizer can compute the result.
         input.map_or(true, |expr| {
-            truth(expr, self.source) == Err(Unfolded::Runtime)
+            truth(expr, self.constants) == Err(Unfolded::Runtime)
         }) || args
             .iter()
-            .any(|arg| truth(arg_expression(arg), self.source) == Err(Unfolded::Runtime))
+            .any(|arg| truth(arg_expression(arg), self.constants) == Err(Unfolded::Runtime))
     }
 
     fn call(self, call: &ast::Call<'_>) -> Result<(), DraftValidationError> {

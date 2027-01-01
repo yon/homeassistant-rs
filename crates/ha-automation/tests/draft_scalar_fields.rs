@@ -85,3 +85,50 @@ fn numeric_value_template_uses_stock_text_in_both_value_and_source() {
             "templates":[{"path":["value_template"], "source":"1e-07"}]}),
     );
 }
+
+#[test]
+fn condition_enabled_list_escapes_nonprintable_unicode() {
+    let input = r#"{"condition":"and","conditions":[],"enabled":["\u0085"]}"#;
+    assert_eq!(
+        diagnostic(input),
+        json!([{"path":["enabled"], "code":null, "message":r"invalid boolean value ['\x85']"}]),
+    );
+}
+
+#[test]
+fn condition_enabled_mapping_escapes_nonprintable_keys_and_values() {
+    let input = r#"{"condition":"and","conditions":[],"enabled":{"\u00a0":"\u2028"}}"#;
+    assert_eq!(
+        diagnostic(input),
+        json!([{"path":["enabled"], "code":null,
+            "message":r"invalid boolean value {'\xa0': '\u2028'}"}]),
+    );
+}
+
+#[test]
+fn condition_suggests_alias_but_not_the_removed_note_field() {
+    let input =
+        r#"{"condition":"and","conditions":[],"note":"front end","nott":"typo","aliass":"typo"}"#;
+    assert_eq!(
+        diagnostic(input),
+        json!([
+            {"path":["nott"], "code":"extra_keys_not_allowed", "message":"not a valid option"},
+            {"path":["aliass"], "code":"extra_keys_not_allowed",
+                "message":"not a valid option, did you mean 'alias'?"},
+        ]),
+    );
+}
+
+#[test]
+fn condition_removes_text_notes_but_rejects_other_note_values() {
+    let valid = r#"{"condition":"and","conditions":[],"note":"front end"}"#;
+    assert_eq!(
+        condition(valid).unwrap(),
+        json!({"value":{"condition":"and", "conditions":[]}, "templates":[]}),
+    );
+    let invalid = r#"{"condition":"and","conditions":[],"note":{}}"#;
+    assert_eq!(
+        diagnostic(invalid),
+        json!([{"path":["note"], "code":"extra_keys_not_allowed", "message":"not a valid option"}]),
+    );
+}

@@ -14,7 +14,7 @@ mod value;
 pub(crate) use number::python_float_text;
 pub(crate) use unicode::decimal_digit;
 pub use unicode::python_whitespace;
-pub(crate) use value::quoted as write_python_quoted;
+pub use value::quoted as write_python_quoted;
 
 use number::{parse_numeric_text, Integer, NumberRule};
 use unicode::nfkc_url_delimiter;

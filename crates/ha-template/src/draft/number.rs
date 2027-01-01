@@ -3,7 +3,7 @@
 use minijinja::machinery::{tokenize, Span, Token};
 use minijinja::Error;
 
-use super::DraftValidationError;
+use super::{DraftValidationError, LexToken};
 
 pub(super) fn is_number_lex_error(error: &Error) -> bool {
     matches!(
@@ -12,8 +12,8 @@ pub(super) fn is_number_lex_error(error: &Error) -> bool {
     )
 }
 
-pub(super) fn check(source: &str) -> Result<(), DraftValidationError> {
-    let mut tokens = tokenize(source, false, Default::default(), Default::default()).peekable();
+pub(super) fn check(source: &str, tokens: Vec<LexToken<'_>>) -> Result<(), DraftValidationError> {
+    let mut tokens = tokens.into_iter().peekable();
     let mut last_end = 0;
     let mut in_print = false;
     let mut depth = 0_usize;

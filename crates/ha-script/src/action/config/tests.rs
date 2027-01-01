@@ -201,6 +201,223 @@ fn if_merges_two_partial_branches_and_a_later_error_in_source_order() {
     );
 }
 
+const UNCHECKED_SCRIPT_ACTION: &str = "script action schema outside condition validation";
+
+fn ordered_draft(input: &str) -> DraftInput {
+    DraftInput::from_json(input).unwrap()
+}
+
+macro_rules! unchecked_action_with_extra {
+    ($test:ident, $field:literal, $value:literal) => {
+        #[test]
+        fn $test() {
+            // Stock also diagnoses the action value. An extra key cannot stand for that check.
+            let source = concat!("[{\"", $field, "\":", $value, ",\"unlisted_field\":0}]");
+            assert_partial_script_diagnostics(
+                ordered_draft(source),
+                json!([0]),
+                UNCHECKED_SCRIPT_ACTION,
+                json!([
+                    {"path":[0,"unlisted_field"],"code":"extra_keys_not_allowed","message":"not a valid option"}
+                ]),
+            );
+        }
+    };
+}
+
+unchecked_action_with_extra!(
+    wait_template_body_is_unchecked,
+    "wait_template",
+    r#""{{ bad + }}""#
+);
+unchecked_action_with_extra!(event_body_is_unchecked, "event", "null");
+unchecked_action_with_extra!(scene_body_is_unchecked, "scene", r#""light.a""#);
+unchecked_action_with_extra!(repeat_body_is_unchecked, "repeat", "{}");
+unchecked_action_with_extra!(choose_body_is_unchecked, "choose", "[{}]");
+unchecked_action_with_extra!(
+    wait_for_trigger_body_is_unchecked,
+    "wait_for_trigger",
+    "[{}]"
+);
+unchecked_action_with_extra!(variables_body_is_unchecked, "variables", "[]");
+unchecked_action_with_extra!(stop_body_is_unchecked, "stop", "[]");
+unchecked_action_with_extra!(parallel_body_is_unchecked, "parallel", "[false]");
+unchecked_action_with_extra!(sequence_body_is_unchecked, "sequence", "[false]");
+unchecked_action_with_extra!(
+    conversation_response_body_is_unchecked,
+    "set_conversation_response",
+    "[]"
+);
+
+#[test]
+fn device_checks_base_options_without_rejecting_integration_fields() {
+    assert_partial_script_diagnostics(
+        ordered_draft(r#"[{"device_id":"device","integration_option":true,"alias":null}]"#),
+        json!([0]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([{"path":[0,"alias"],"code":null,"message":"string value is None"}]),
+    );
+}
+
+#[test]
+fn unchecked_delay_keeps_base_and_extra_diagnostics_in_input_order() {
+    assert_partial_script_diagnostics(
+        ordered_draft(
+            r#"{"note":{},"delay":{"seconds":"not a number"},"delai":0,"enabled":[],"continue_on_error":"NOPE"}"#,
+        ),
+        json!([]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([
+            {"path":["note"],"code":"extra_keys_not_allowed","message":"not a valid option"},
+            {"path":["delai"],"code":"extra_keys_not_allowed","message":"not a valid option, did you mean 'delay'?"},
+            {"path":["enabled"],"code":null,"message":"invalid boolean value []"},
+            {"path":["continue_on_error"],"code":null,"message":"invalid boolean value nope"}
+        ]),
+    );
+}
+
+#[test]
+fn unchecked_if_steps_keep_the_first_child_location_and_surrounding_errors() {
+    assert_partial_script_diagnostics(
+        ordered_draft(
+            r#"[{"if":[{"condition":"state","entity_id":"light.a"}],
+                 "then":[{"delay":{"seconds":"not a number"},"unexpected_field":true},
+                         {"condition":"template"}],
+                 "else":{"wait_template":"{{ bad + }}","alias":null}},{"not":false}]"#,
+        ),
+        json!([0, "then", 0]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([
+            {"path":[0,"if",0,"state"],"code":"required","message":"required key not provided"},
+            {"path":[0,"then",0,"unexpected_field"],"code":"extra_keys_not_allowed","message":"not a valid option"},
+            {"path":[0,"then",1,"value_template"],"code":"required","message":"required key not provided"},
+            {"path":[0,"else","alias"],"code":null,"message":"string value is None"},
+            {"path":[1,"not"],"code":null,"message":"Expected a dictionary"}
+        ]),
+    );
+}
+
+#[test]
+fn a_proven_numeric_delay_can_report_complete_base_and_extra_errors() {
+    assert_script_diagnostics(
+        ordered_draft(r#"{"delai":0,"delay":2.5,"alias":null}"#),
+        json!([
+            {"path":["delai"],"code":"extra_keys_not_allowed","message":"not a valid option, did you mean 'delay'?"},
+            {"path":["alias"],"code":null,"message":"string value is None"}
+        ]),
+    );
+}
+
+#[test]
+fn a_zero_delay_and_an_extra_key_are_fully_diagnosed() {
+    assert_script_diagnostics(
+        ordered_draft(r#"[{"delay":0,"extra":0}]"#),
+        json!([{"path":[0,"extra"],"code":"extra_keys_not_allowed","message":"not a valid option"}]),
+    );
+}
+
+#[test]
+fn a_proven_numeric_delay_cannot_hide_a_base_error_without_any_extra_keys() {
+    assert_script_diagnostics(
+        ordered_draft(r#"[{"delay":1,"enabled":[]}]"#),
+        json!([{"path":[0,"enabled"],"code":null,"message":"invalid boolean value []"}]),
+    );
+}
+
+#[test]
+fn an_unchecked_delay_is_incomplete_even_when_stock_finds_only_the_extra_key() {
+    assert_partial_script_diagnostics(
+        ordered_draft(r#"[{"delay":"{{ next_delay }}","or":[]}]"#),
+        json!([0]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([{"path":[0,"or"],"code":"extra_keys_not_allowed","message":"not a valid option"}]),
+    );
+}
+
+#[test]
+fn a_negative_numeric_delay_cannot_be_assumed_valid() {
+    let input = ordered_draft(r#"[{"delay":-2,"extra":0}]"#);
+    let extra = json!({
+        "path":[0,"extra"],"code":"extra_keys_not_allowed","message":"not a valid option"
+    });
+    match normalize_script(&input).unwrap_err() {
+        ConfigError::Invalid(issues) => assert_eq!(
+            json!(issues),
+            json!([{"path":[0,"delay"],"code":null,"message":"Time period should be positive"}, extra])
+        ),
+        ConfigError::PartialInvalid {
+            issues,
+            unsupported,
+        } => {
+            assert_eq!(json!(issues), json!([extra]));
+            assert_eq!(json!(unsupported.path), json!([0]));
+            assert_eq!(unsupported.feature, UNCHECKED_SCRIPT_ACTION);
+        }
+        error => panic!("expected the known extra-key diagnostic, got {error:?}"),
+    }
+}
+
+#[test]
+fn a_numeric_delay_without_errors_still_cannot_make_a_checked_script_draft() {
+    let error = normalize_script(&ordered_draft(r#"[{"delay":1}]"#)).unwrap_err();
+    assert!(
+        matches!(&error, ConfigError::Unsupported { path, feature }
+            if json!(path) == json!([0]) && feature == UNCHECKED_SCRIPT_ACTION),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn unchecked_service_data_keeps_the_service_step_incomplete() {
+    assert_partial_script_diagnostics(
+        ordered_draft(r#"{"action":"light.turn_on","data":[],"unexpected_field":true}"#),
+        json!([]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([
+            {"path":["unexpected_field"],"code":"extra_keys_not_allowed","message":"not a valid option"}
+        ]),
+    );
+}
+
+#[test]
+fn a_service_base_error_does_not_stop_stock_from_checking_data_templates() {
+    assert_partial_script_diagnostics(
+        ordered_draft(
+            r#"[{"alias":null,"service":"light.turn_on","data_template":{"payload":"{{ bad + }}"}}]"#,
+        ),
+        json!([0]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([{"path":[0,"alias"],"code":null,"message":"string value is None"}]),
+    );
+}
+
+#[test]
+fn unchecked_service_target_also_keeps_the_service_step_incomplete() {
+    assert_partial_script_diagnostics(
+        ordered_draft(
+            r#"[{"action":"light.turn_on","target":{"entity_id":"not_an_entity"},"unexpected_field":true}]"#,
+        ),
+        json!([0]),
+        UNCHECKED_SCRIPT_ACTION,
+        json!([
+            {"path":[0,"unexpected_field"],"code":"extra_keys_not_allowed","message":"not a valid option"}
+        ]),
+    );
+}
+
+#[test]
+fn service_name_conflict_preflight_stops_before_base_and_data_errors() {
+    assert_script_diagnostics(
+        ordered_draft(
+            r#"[{"service":"light.turn_on","action":"light.turn_off","data":[],"alias":null,"unexpected_field":true}]"#,
+        ),
+        json!([{
+            "path":[0],"code":null,
+            "message":"Cannot specify both 'service' and 'action'. Please use 'action' only."
+        }]),
+    );
+}
+
 #[test]
 fn service_and_service_template_report_the_named_exclusion_group() {
     assert_partial_script_diagnostics(

@@ -175,10 +175,7 @@ fn checked_service(
                     },
                 })
             }
-            name => match options::check(name, input, path) {
-                Some(option) => option.map(|_| ()),
-                None => selected.check_extra(path, name),
-            },
+            _ => check_unprojected_field(selected, path, name, input),
         };
         checks = combine(checks, field, |(), ()| ());
     }
@@ -375,17 +372,45 @@ fn checked_action(input: &DraftInput, path: &[PathPart]) -> Result<CheckedAction
         Owner::If => checked_if(&selected, path),
         Owner::Service => checked_service(&selected, path),
         _ => {
-            let issues: Vec<_> = selected
-                .map
-                .keys()
-                .filter_map(|name| selected.extra_key(path, name))
-                .collect();
-            if !issues.is_empty() {
-                return Err(ConfigError::Invalid(issues));
+            let mut checks = Ok(());
+            for (name, input) in selected.map.iter() {
+                let field = check_unprojected_field(&selected, path, name, input);
+                checks = combine(checks, field, |(), ()| ());
             }
+            checks?;
             Err(unsupported_action(path))
         }
     }
+}
+
+fn check_unprojected_field(
+    selected: &SelectedAction<'_>,
+    path: &[PathPart],
+    name: &str,
+    input: &DraftInput,
+) -> Result<(), ConfigError> {
+    if let Some(option) = options::check(name, input, path) {
+        return option.map(|_| ());
+    }
+    selected.check_extra(path, name)?;
+    if matches!(selected.owner, Owner::Delay) && name == "delay" && proven_delay_seconds(input) {
+        return Ok(());
+    }
+    // An allowed key can still have a value we have not checked.
+    Err(unsupported_action(path))
+}
+
+fn proven_delay_seconds(input: &DraftInput) -> bool {
+    let DraftKind::Number(value) = input.kind() else {
+        return false;
+    };
+    // Stock converts numeric seconds to a float, then to a nonnegative timedelta.
+    // Its first out-of-range day is one billion. The preceding f64 is over a
+    // microsecond away, so rounding cannot push an in-range value across it.
+    const FIRST_OUT_OF_RANGE_SECONDS: f64 = 1_000_000_000.0 * 86_400.0;
+    value
+        .as_f64()
+        .is_some_and(|seconds| (0.0..FIRST_OUT_OF_RANGE_SECONDS).contains(&seconds))
 }
 
 fn unsupported_action(path: &[PathPart]) -> ConfigError {
