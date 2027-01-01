@@ -15,6 +15,24 @@ fn assert_issues(source: &str, expected: &Value) {
     assert_eq!(&json!(issues), expected, "{source}");
 }
 
+fn assert_partial_service_issues(source: &str, field: &str, expected: &Value) {
+    let (issues, unsupported) = match draft(source) {
+        Err(ConfigError::PartialInvalid {
+            issues,
+            unsupported,
+        }) => (issues, Some(unsupported)),
+        Err(ConfigError::Invalid(issues)) => (issues, None),
+        result => panic!("expected known diagnostics for {source}, got {result:?}"),
+    };
+    assert_eq!(&json!(issues), expected, "{source}");
+    let unsupported = unsupported.expect("known diagnostics must carry the incomplete status");
+    assert_eq!(json!(unsupported.path), json!([0, field]), "{source}");
+    assert_eq!(
+        unsupported.feature, "templated script service names",
+        "{source}"
+    );
+}
+
 fn issue(field: &str, code: Option<&str>, message: &str) -> Value {
     json!({"path":[0, field], "code":code, "message":message})
 }
@@ -26,13 +44,20 @@ fn extra(field: &str) -> Value {
 #[test]
 fn a_deferred_service_name_cannot_hide_an_extra_key() {
     let expected = json!([extra("random_option")]);
-    for source in [
+    assert_issues(
         r#"[{"service":"light.turn_on","random_option":1}]"#,
+        &expected,
+    );
+    assert_partial_service_issues(
         r#"[{"service":"{{ x }}","random_option":1}]"#,
+        "service",
+        &expected,
+    );
+    assert_partial_service_issues(
         r#"[{"service_template":"{{ x }}","random_option":1}]"#,
-    ] {
-        assert_issues(source, &expected);
-    }
+        "service_template",
+        &expected,
+    );
 }
 
 #[test]
@@ -120,8 +145,9 @@ fn service_rename_conflict_precedes_schema_validation() {
 
 #[test]
 fn exclusive_service_names_keep_independent_errors_before_the_group_error() {
-    assert_issues(
+    assert_partial_service_issues(
         r#"[{"service":"light.turn_on","service_template":"{{ x }}","random_option":1}]"#,
+        "service_template",
         &json!([
             extra("random_option"),
             issue(

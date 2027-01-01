@@ -4,7 +4,7 @@ use minijinja::machinery::ast::{self, BinOpKind, CompareOpKind, Expr, UnaryOpKin
 use minijinja::value::ValueKind;
 use std::cmp::Ordering;
 
-use super::syntax::stock_float_spelling;
+use super::number::stock_float_spelling;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Unfolded {
@@ -80,7 +80,7 @@ fn binary(node: &ast::BinOp<'_>, source: &str) -> Result<bool, Unfolded> {
     )
 }
 
-fn comparison(node: &ast::Compare<'_>, source: &str) -> Result<bool, Unfolded> {
+pub(super) fn comparison(node: &ast::Compare<'_>, source: &str) -> Result<bool, Unfolded> {
     let mut left = scalar(&node.expr, source)?;
     for op in &node.ops {
         let right = scalar(&op.expr, source)?;

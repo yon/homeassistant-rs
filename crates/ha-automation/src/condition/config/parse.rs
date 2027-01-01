@@ -1,10 +1,10 @@
 use super::model::{Checked, CheckedState, Enabled, Kind, Logic, MatchMode, Options};
+use super::scalar::{self, display, template as checked_template, BooleanOrTemplate};
 use super::{ConfigError, Issue, IssueCode, PathPart};
 use crate::trigger::{option_duration_serde, StateMatch};
 use ha_core::draft_input::{DraftInput, DraftKind, DraftObject};
 use ha_core::entity_config::entity_ids_or_uuids;
-use ha_core::template_validation::python_whitespace;
-use ha_template::{validate_draft, DraftValidationError};
+use ha_template::DraftValidationError;
 use serde_json::Value;
 
 const CONDITION: &str = "condition";
@@ -97,14 +97,14 @@ impl Parser {
     }
 
     fn template(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<String> {
-        self.template_result(checked_template(value), path)
+        self.scalar_result(checked_template(value), path)
     }
 
-    fn template_result(
+    fn scalar_result<T>(
         &mut self,
-        result: Result<String, DraftValidationError>,
+        result: Result<T, DraftValidationError>,
         path: &[PathPart],
-    ) -> Option<String> {
+    ) -> Option<T> {
         match result {
             Ok(source) => Some(source),
             Err(DraftValidationError::Invalid(message)) => {
@@ -134,42 +134,21 @@ impl Parser {
     }
 
     fn alias(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<String> {
-        match value.kind() {
-            DraftKind::Bool(_) | DraftKind::Number(_) => Some(display(value)),
-            DraftKind::Null => {
-                self.issue(path, "string value is None", None);
-                None
-            }
-            DraftKind::String(value) => Some(value.into()),
-            _ => {
-                self.issue(path, "value should be a string", None);
+        match scalar::string(value) {
+            Ok(alias) => Some(alias),
+            Err(message) => {
+                self.issue(path, message, None);
                 None
             }
         }
     }
 
     fn enabled(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<Enabled> {
-        if let Some(boolean) = boolean(value) {
-            Some(Enabled::Literal(boolean))
-        } else if let Some(source) = value.as_str() {
-            let result = checked_template(value).map_err(|error| match error {
-                // Stock tries boolean first and reports that alternative's
-                // diagnostic when both the boolean and template are invalid.
-                DraftValidationError::Invalid(_) => DraftValidationError::Invalid(format!(
-                    "invalid boolean value {}",
-                    source.trim().to_lowercase()
-                )),
-                other => other,
-            });
-            self.template_result(result, path).map(Enabled::Template)
-        } else {
-            self.issue(
-                path,
-                format!("invalid boolean value {}", display(value)),
-                None,
-            );
-            None
-        }
+        self.scalar_result(scalar::boolean_or_template(value), path)
+            .map(|checked| match checked {
+                BooleanOrTemplate::Literal(value) => Enabled::Literal(value),
+                BooleanOrTemplate::Template(source) => Enabled::Template(source),
+            })
     }
 
     pub(super) fn list(&mut self, input: &DraftInput, path: &[PathPart]) -> Vec<Checked> {
@@ -197,12 +176,7 @@ impl Parser {
         let Some(map) = input.as_object() else {
             if !action && input.as_str().is_some_and(dynamic) {
                 match checked_template(input) {
-                    Ok(source) => {
-                        return Some(Checked {
-                            kind: Kind::Template(source),
-                            options: Options::default(),
-                        })
-                    }
+                    Ok(source) => return Some(Checked::bare_template(source)),
                     Err(DraftValidationError::Unsupported(feature)) => {
                         self.unsupported(path, feature);
                         return None;
@@ -245,10 +219,7 @@ impl Parser {
                     }
                 },
             );
-            return Some(Checked {
-                kind: Kind::Logical(op, children?),
-                options,
-            });
+            return Some(Checked::logical(op, children?, options, map, explicit));
         }
         match explicit {
             Some("state") => {
@@ -302,10 +273,7 @@ impl Parser {
                 }
             },
         );
-        Some(Checked {
-            kind: Kind::Template(source?),
-            options,
-        })
+        Some(Checked::template(source?, options, map, source_key))
     }
 
     fn options(&mut self, map: &DraftObject, path: &[PathPart]) -> Options {
@@ -469,90 +437,8 @@ fn logic(name: &str) -> Option<Logic> {
         .find_map(|(key, op)| (key == name).then_some(op))
 }
 
-fn checked_template(value: &DraftInput) -> Result<String, DraftValidationError> {
-    let source = match value.kind() {
-        DraftKind::Null => {
-            return Err(DraftValidationError::Invalid(
-                "template value is None".into(),
-            ))
-        }
-        DraftKind::Object(_) | DraftKind::Array(_) => {
-            return Err(DraftValidationError::Invalid(
-                "template value should be a string".into(),
-            ));
-        }
-        DraftKind::String(source) => source.trim().to_owned(),
-        _ => display(value),
-    };
-    validate_draft(&source)?;
-    Ok(source)
-}
-
 pub(super) fn dynamic(value: &str) -> bool {
     ["{{", "{%", "{#"]
         .iter()
         .any(|delimiter| value.contains(delimiter))
-}
-
-fn boolean(value: &DraftInput) -> Option<bool> {
-    match value.kind() {
-        DraftKind::Bool(value) => Some(value),
-        DraftKind::Number(value) => value.as_f64().map(|value| value != 0.0),
-        DraftKind::String(value) => {
-            let normalized = value.trim_matches(python_whitespace).to_ascii_lowercase();
-            match normalized.as_str() {
-                "1" | "true" | "yes" | "on" | "enable" => Some(true),
-                "0" | "false" | "no" | "off" | "disable" => Some(false),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-// The upstream diagnostic includes the original mapping order and the display
-// of unhashable selectors, rather than the canonical output after validation.
-fn display(value: &DraftInput) -> String {
-    match value.kind() {
-        DraftKind::Array(items) => format!(
-            "[{}]",
-            items.iter().map(display).collect::<Vec<_>>().join(", ")
-        ),
-        DraftKind::Bool(value) => if value { "True" } else { "False" }.into(),
-        DraftKind::Null => "None".into(),
-        DraftKind::Number(number) => number.to_string(),
-        DraftKind::Object(fields) => format!(
-            "{{{}}}",
-            fields
-                .iter()
-                .map(|(key, value)| format!("{}: {}", quote(key), display(value)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        DraftKind::String(text) => quote(text),
-    }
-}
-
-fn quote(text: &str) -> String {
-    let quote = if text.contains('\'') && !text.contains('"') {
-        '"'
-    } else {
-        '\''
-    };
-    let mut out = String::from(quote);
-    for c in text.chars() {
-        match c {
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == quote || c == '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if c.is_ascii_control() => out.push_str(&format!("\\x{:02x}", u32::from(c))),
-            c => out.push(c),
-        }
-    }
-    out.push(quote);
-    out
 }

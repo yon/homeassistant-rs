@@ -7,6 +7,8 @@ use self::constant::{truth, Unfolded};
 
 mod catalog;
 mod constant;
+mod keywords;
+mod number;
 mod syntax;
 
 #[derive(Debug, PartialEq, Eq, Error)]
@@ -19,23 +21,30 @@ pub enum DraftValidationError {
     Unsupported(String),
 }
 
-/// Check template grammar and compile-time filter and test references.
+/// Check template grammar and the supported compile-time decisions.
 ///
 /// This leaves runtime lookups, including function calls, unresolved. It never
 /// renders, instantiates a rendering environment, or loads other templates.
 pub fn validate_draft(source: &str) -> Result<(), DraftValidationError> {
     let parsed = syntax::parse(source, "<string>", Default::default(), Default::default())
         .map_err(|error| syntax::parse_error(source, &error))?;
-    syntax::check_number_tokens(parsed.source)?;
+    number::check(parsed.source)?;
     // The public draft entry bounds syntax before parsing. Check call grammar
     // on the whole AST before compiler checks can skip a branch.
     let walk = Walk {
         frame: Frame::CallSyntax,
         source: parsed.source,
+        loop_body: false,
     };
     walk.statement(&parsed.tree)?;
     Walk {
         frame: Frame::Required,
+        ..walk
+    }
+    .statement(&parsed.tree)?;
+    // Only the calls that reach code generation can raise Python SyntaxError.
+    Walk {
+        frame: Frame::Keywords { uncertain: false },
         ..walk
     }
     .statement(&parsed.tree)
@@ -51,21 +60,34 @@ enum Frame {
     CallSyntax,
     Required,
     Deferred,
+    Keywords { uncertain: bool },
 }
 
 #[derive(Clone, Copy)]
 struct Walk<'a> {
     frame: Frame,
     source: &'a str,
+    loop_body: bool,
 }
 
 impl Walk<'_> {
     fn with_frame(self, frame: Frame) -> Self {
-        if matches!(self.frame, Frame::CallSyntax) {
+        if matches!(self.frame, Frame::CallSyntax | Frame::Keywords { .. }) {
             self
         } else {
             Self { frame, ..self }
         }
+    }
+
+    fn uncertain_emission(self) -> Self {
+        Self {
+            frame: Frame::Keywords { uncertain: true },
+            ..self
+        }
+    }
+
+    fn compiler_scope(self, loop_body: bool) -> Self {
+        Self { loop_body, ..self }
     }
 
     fn reference(self, namespace: Namespace, name: &str) -> Result<(), DraftValidationError> {
@@ -94,9 +116,16 @@ impl Walk<'_> {
         const MACRO: &str = "template macro or call block";
         match node {
             Stmt::AutoEscape(node) => {
-                let frame = self.with_frame(Frame::Required);
+                let frame = self.with_frame(Frame::Required).compiler_scope(false);
                 frame.expression(&node.enabled)?;
-                frame.statements(&node.body)
+                if matches!(frame.frame, Frame::Keywords { .. })
+                    && truth(&node.enabled, self.source).is_err()
+                {
+                    // A dynamic evaluation context changes where stock can fold.
+                    frame.uncertain_emission().statements(&node.body)
+                } else {
+                    frame.statements(&node.body)
+                }
             }
             Stmt::Block(node) => self.syntax_only(INHERITANCE, || self.statements(&node.body)),
             Stmt::CallBlock(node) => self.syntax_only(MACRO, || {
@@ -108,16 +137,16 @@ impl Walk<'_> {
             Stmt::EmitRaw(_) => Ok(()),
             Stmt::Extends(node) => self.syntax_only(INHERITANCE, || self.expression(&node.name)),
             Stmt::FilterBlock(node) => {
-                let frame = self.with_frame(Frame::Required);
+                let frame = self.with_frame(Frame::Required).compiler_scope(false);
                 frame.statements(&node.body)?;
                 frame.expression(&node.filter)
             }
             Stmt::ForLoop(node) => {
                 self.expression(&node.iter)?;
                 // Loops create fresh compiler frames even inside an if.
-                let frame = self.with_frame(Frame::Required);
+                let frame = self.with_frame(Frame::Required).compiler_scope(false);
                 frame.expressions(&node.filter_expr)?;
-                frame.statements(&node.body)?;
+                frame.compiler_scope(true).statements(&node.body)?;
                 frame.statements(&node.else_body)
             }
             Stmt::FromImport(node) => self.syntax_only(INHERITANCE, || self.expression(&node.expr)),
@@ -140,14 +169,16 @@ impl Walk<'_> {
                 if !matches!(self.frame, Frame::CallSyntax) {
                     assignment_target(&node.target, self.source, node.span(), false)?;
                 }
-                let frame = self.with_frame(Frame::Required);
+                let frame = self.with_frame(Frame::Required).compiler_scope(false);
                 frame.statements(&node.body)?;
                 frame.expressions(&node.filter)
             }
             Stmt::Template(node) => self.statements(&node.children),
             Stmt::WithBlock(node) => {
                 self.expressions(node.assignments.iter().map(|(_, value)| value))?;
-                self.with_frame(Frame::Required).statements(&node.body)
+                self.with_frame(Frame::Required)
+                    .compiler_scope(false)
+                    .statements(&node.body)
             }
         }
     }
@@ -182,22 +213,29 @@ impl Walk<'_> {
             Expr::BinOp(node) => self.binary(node),
             Expr::Call(node) => self.call(node),
             Expr::Compare(node) => {
-                self.expression(&node.expr)?;
-                self.expressions(node.ops.iter().map(|op| &op.expr))
+                let frame = if matches!(self.frame, Frame::Keywords { uncertain: false }) {
+                    match constant::comparison(node, self.source) {
+                        Ok(_) => return Ok(()),
+                        Err(Unfolded::Unproven) if node.ops.len() > 1 => self.uncertain_emission(),
+                        Err(_) => self,
+                    }
+                } else {
+                    self
+                };
+                frame.expression(&node.expr)?;
+                frame.expressions(node.ops.iter().map(|op| &op.expr))
             }
             Expr::Const(_) | Expr::Var(_) => Ok(()),
             Expr::Filter(node) => {
                 self.reference(Namespace::Filter, node.name)?;
                 self.expressions(&node.expr)?;
-                self.arguments(&node.args)
+                self.arguments(&node.args, None, || {
+                    self.filter_is_emitted(node.expr.as_ref(), &node.args)
+                })
             }
             Expr::GetAttr(node) => self.expression(&node.expr),
             Expr::GetItem(node) => self.expressions([&node.expr, &node.subscript_expr]),
-            Expr::IfExpr(node) => self.with_frame(Frame::Deferred).expressions(
-                [&node.true_expr, &node.test_expr]
-                    .into_iter()
-                    .chain(&node.false_expr),
-            ),
+            Expr::IfExpr(node) => self.if_expression(node),
             Expr::List(node) => self.expressions(&node.items),
             Expr::Map(node) => self.expressions(
                 node.keys
@@ -212,14 +250,19 @@ impl Walk<'_> {
             Expr::Test(node) => {
                 self.reference(Namespace::Test, node.name)?;
                 self.expression(&node.expr)?;
-                self.arguments(&node.args)
+                self.arguments(&node.args, None, || {
+                    self.filter_is_emitted(Some(&node.expr), &node.args)
+                })
             }
             Expr::UnaryOp(node) => self.expression(&node.expr),
         }
     }
 
     fn binary(self, node: &ast::BinOp<'_>) -> Result<(), DraftValidationError> {
-        if matches!(self.frame, Frame::CallSyntax) {
+        if matches!(
+            self.frame,
+            Frame::CallSyntax | Frame::Keywords { uncertain: true }
+        ) {
             return self.expressions([&node.left, &node.right]);
         }
         let short_circuit = match node.op {
@@ -234,6 +277,9 @@ impl Walk<'_> {
         if left.is_err() {
             self.expression(&node.left)?;
         }
+        if left == Err(Unfolded::Unproven) && matches!(self.frame, Frame::Keywords { .. }) {
+            return self.uncertain_emission().expression(&node.right);
+        }
         let right = self.expression(&node.right);
         if left == Err(Unfolded::Unproven) && matches!(right, Err(DraftValidationError::Invalid(_)))
         {
@@ -244,22 +290,70 @@ impl Walk<'_> {
         right
     }
 
-    fn call(self, call: &ast::Call<'_>) -> Result<(), DraftValidationError> {
-        self.expression(&call.expr)?;
-        self.arguments(&call.args)
+    fn if_expression(self, node: &ast::IfExpr<'_>) -> Result<(), DraftValidationError> {
+        let mut frame = self.with_frame(Frame::Deferred);
+        if matches!(self.frame, Frame::Keywords { uncertain: false }) {
+            let value = match truth(&node.test_expr, self.source) {
+                Ok(true) => truth(&node.true_expr, self.source),
+                Ok(false) => node
+                    .false_expr
+                    .as_ref()
+                    .map_or(Err(Unfolded::Runtime), |expr| truth(expr, self.source)),
+                Err(reason) => Err(reason),
+            };
+            match value {
+                Ok(_) => return Ok(()),
+                Err(Unfolded::Unproven) => frame = frame.uncertain_emission(),
+                Err(Unfolded::Runtime) => {}
+            }
+        }
+        frame.expressions(
+            [&node.true_expr, &node.test_expr]
+                .into_iter()
+                .chain(&node.false_expr),
+        )
     }
 
-    fn arguments(self, args: &[ast::CallArg<'_>]) -> Result<(), DraftValidationError> {
-        use ast::CallArg;
-        if matches!(self.frame, Frame::CallSyntax) {
-            syntax::check_call_arguments(args)?;
+    fn filter_is_emitted(self, input: Option<&ast::Expr<'_>>, args: &[ast::CallArg<'_>]) -> bool {
+        // Stock may evaluate a filter or test with constant inputs. Do not run
+        // it here or guess whether the optimizer can compute the result.
+        input.map_or(true, |expr| {
+            truth(expr, self.source) == Err(Unfolded::Runtime)
+        }) || args
+            .iter()
+            .any(|arg| truth(arg_expression(arg), self.source) == Err(Unfolded::Runtime))
+    }
+
+    fn call(self, call: &ast::Call<'_>) -> Result<(), DraftValidationError> {
+        self.expression(&call.expr)?;
+        // Stock emits an additional keyword on calls in the loop frame.
+        self.arguments(&call.args, self.loop_body.then_some("_loop_vars"), || true)
+    }
+
+    fn arguments(
+        self,
+        args: &[ast::CallArg<'_>],
+        implicit_name: Option<&'static str>,
+        definitely_emitted: impl FnOnce() -> bool,
+    ) -> Result<(), DraftValidationError> {
+        match self.frame {
+            Frame::CallSyntax => syntax::check_call_arguments(args)?,
+            Frame::Keywords { uncertain } => {
+                keywords::check(args, implicit_name, || !uncertain && definitely_emitted())?;
+            }
+            Frame::Required | Frame::Deferred => {}
         }
-        self.expressions(args.iter().map(|arg| match arg {
-            CallArg::Pos(expr)
-            | CallArg::Kwarg(_, expr)
-            | CallArg::PosSplat(expr)
-            | CallArg::KwargSplat(expr) => expr,
-        }))
+        self.expressions(args.iter().map(arg_expression))
+    }
+}
+
+fn arg_expression<'a, 's>(arg: &'a ast::CallArg<'s>) -> &'a ast::Expr<'s> {
+    use ast::CallArg;
+    match arg {
+        CallArg::Pos(expr)
+        | CallArg::Kwarg(_, expr)
+        | CallArg::PosSplat(expr)
+        | CallArg::KwargSplat(expr) => expr,
     }
 }
 

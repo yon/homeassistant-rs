@@ -14,6 +14,38 @@ fn dot_after_integer_needs_an_attribute() {
     );
 }
 
+fn assert_print_stops_at<const N: usize>(cases: [(&str, &str); N]) {
+    assert_eq!(
+        cases.map(|(source, _)| validate_draft(source)),
+        cases.map(|(_, token)| invalid(&format!(
+            "invalid template (TemplateSyntaxError: expected token 'end of print statement', got '{token}')"
+        ))),
+        "{cases:?}"
+    );
+}
+
+#[test]
+fn an_exponent_separator_cannot_precede_the_first_digit() {
+    assert_print_stops_at([("{{ 1e_2 }}", "e_2"), ("{{ 1E+_2 }}", "E")]);
+}
+
+#[test]
+fn an_exponent_separator_must_be_followed_by_a_digit() {
+    assert_print_stops_at([("{{ 1e2__3 }}", "__3"), ("{{ 1e2_ }}", "_")]);
+}
+
+#[test]
+fn folding_cannot_skip_exponent_token_syntax() {
+    assert_print_stops_at([("{{ false and 1e_2 }}", "e_2")]);
+}
+
+#[test]
+fn valid_exponent_separators_and_literal_text_compile() {
+    for source in ["{{ 1e2_3 }}", "{{ 1_2.3_4E-0_2 }}", "{{ '1e_2' }}"] {
+        assert_eq!(validate_draft(source), Ok(()), "{source}");
+    }
+}
+
 #[test]
 fn arithmetic_comparison_skips_only_the_unreachable_filter() {
     let unreachable = "{{ (2 + 2 == 5) and (1 | arch_review_missing) }}";

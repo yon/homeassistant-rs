@@ -5,7 +5,7 @@ use minijinja::syntax::SyntaxConfig;
 use minijinja::{Error, ErrorKind};
 use std::fmt::{self, Write};
 
-use super::DraftValidationError;
+use super::{number, DraftValidationError};
 
 pub(super) struct Parsed<'a> {
     pub(super) source: &'a str,
@@ -28,6 +28,11 @@ pub(super) fn parse_error(source: &str, error: &Error) -> DraftValidationError {
         // This exact parser detail only comes from parsing call arguments.
         if error.detail() == Some("non-keyword arg after keyword arg") {
             return invalid_call();
+        }
+        if number::is_number_lex_error(error) {
+            if let Err(issue) = number::check(source) {
+                return issue;
+            }
         }
         if let Some(issue) = incomplete(source) {
             return DraftValidationError::Invalid(issue.to_string());
@@ -79,68 +84,6 @@ pub(super) fn grouped_target(source: &str, statement: Span, base: Span) -> Optio
         }
     }
     Some(depth != 0)
-}
-
-pub(super) fn check_number_tokens(source: &str) -> Result<(), DraftValidationError> {
-    let unverified = || DraftValidationError::Unsupported("unverified numeric token".into());
-    let mut tokens = tokenize(source, false, Default::default(), Default::default()).peekable();
-    while let Some(token) = tokens.next() {
-        let (token, span) = token.map_err(|_| unverified())?;
-        if !matches!(token, Token::Float(_) | Token::Int(_) | Token::Int128(_)) {
-            continue;
-        }
-        let spelling = source
-            .get(span.start_offset as usize..span.end_offset as usize)
-            .ok_or_else(unverified)?;
-        match token {
-            Token::Float(_) if spelling.ends_with('.') => {
-                // Stock treats a dot with no fractional digits as a postfix
-                // operator. A following name or integer could be its operand.
-                if matches!(
-                    tokens.peek(),
-                    Some(Ok((Token::Ident(_) | Token::Int(_) | Token::Int128(_), _)) | Err(_))
-                ) {
-                    return Err(unverified());
-                }
-                return Err(DraftValidationError::Invalid(
-                    "invalid template (TemplateSyntaxError: expected name or number)".into(),
-                ));
-            }
-            // The MiniJinja lexer can consume these spellings as one integer,
-            // while stock splits them. Do not prove arithmetic from that value.
-            Token::Int(_) | Token::Int128(_) if !stock_integer_spelling(spelling) => {
-                return Err(unverified());
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn stock_integer_spelling(spelling: &str) -> bool {
-    let decimal = |byte: u8| byte.is_ascii_digit() || byte == b'_';
-    !spelling.as_bytes().windows(2).any(|pair| pair == b"__")
-        && !(spelling.starts_with('0')
-            && spelling.bytes().all(decimal)
-            && spelling.bytes().any(|byte| matches!(byte, b'1'..=b'9')))
-}
-
-pub(super) fn stock_float_spelling(source: &str, span: Span) -> bool {
-    let Some(spelling) = source.get(span.start_offset as usize..span.end_offset as usize) else {
-        return false;
-    };
-    let bytes = spelling.as_bytes();
-    // MiniJinja also accepts a decimal point with no fraction before the
-    // exponent, and separators outside a run of digits.
-    bytes.iter().enumerate().all(|(index, byte)| match byte {
-        b'.' => bytes.get(index + 1).is_some_and(u8::is_ascii_digit),
-        b'_' => {
-            index > 0
-                && bytes[index - 1].is_ascii_digit()
-                && bytes.get(index + 1).is_some_and(u8::is_ascii_digit)
-        }
-        _ => true,
-    })
 }
 
 #[derive(Clone, Copy)]

@@ -20,6 +20,14 @@ use number::{parse_numeric_text, Integer, NumberRule};
 use unicode::nfkc_url_delimiter;
 use value::{key_probe, Decoder, Kind, Value};
 
+/// Formats a JSON number with Python's spelling, preserving integer precision.
+pub fn python_json_number_text(number: &serde_json::Number) -> String {
+    match number.as_f64() {
+        Some(value) if number.is_f64() && value.is_finite() => python_float_text(value),
+        _ => number.to_string(),
+    }
+}
+
 const ON: [&str; 5] = ["1", "true", "yes", "on", "enable"];
 const OFF: [&str; 5] = ["0", "false", "no", "off", "disable"];
 

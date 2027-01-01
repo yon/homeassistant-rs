@@ -444,12 +444,48 @@ fn numeric_child() -> Value {
     json!({"condition":"numeric_state","entity_id":"sensor.x","above":3})
 }
 
+fn assert_partial_numeric_issues(
+    schema: Schema,
+    input: Value,
+    unsupported_path: Value,
+    expected: Vec<Value>,
+) {
+    let (issues, unsupported) = match normalize(schema, &draft(&input)) {
+        Err(ConfigError::PartialInvalid {
+            issues,
+            unsupported,
+        }) => (issues, Some(unsupported)),
+        Err(ConfigError::Invalid(issues)) => (issues, None),
+        result => panic!("expected known diagnostics for {input}, got {result:?}"),
+    };
+    let actual: Vec<_> = issues.into_iter().map(|issue| json!(issue)).collect();
+    assert_eq!(actual, expected, "{input}");
+    let unsupported = unsupported.expect("known diagnostics must carry the incomplete status");
+    assert_eq!(json!(unsupported.path), unsupported_path, "{input}");
+    assert_eq!(
+        unsupported.feature, "numeric_state condition outside draft validation",
+        "{input}"
+    );
+}
+
+#[test]
+fn unchecked_numeric_child_with_a_missing_field_is_not_fully_diagnosed() {
+    // Stock finds a missing entity ID inside the selected `and` before the extra `or`.
+    assert_partial_numeric_issues(
+        Schema::Condition,
+        json!({"and":[{"condition":"numeric_state"}],"or":[]}),
+        json!(["and", 0]),
+        vec![json!({"path":["or"],"code":"extra_keys_not_allowed","message":"not a valid option"})],
+    );
+}
+
 #[test]
 fn unsupported_numeric_child_does_not_hide_competing_parent_key() {
     let input = json!([{"and":[numeric_child()],"or":[]}]);
-    assert_source_issues(
+    assert_partial_numeric_issues(
         Schema::Conditions,
         input,
+        json!([0, "and", 0]),
         vec![
             json!({"path":[0,"or"],"code":"extra_keys_not_allowed","message":"not a valid option"}),
         ],
@@ -459,9 +495,10 @@ fn unsupported_numeric_child_does_not_hide_competing_parent_key() {
 #[test]
 fn unsupported_numeric_child_does_not_hide_invalid_state_sibling() {
     let input = json!([{"and":[numeric_child(),{"condition":"state"}]}]);
-    assert_source_issues(
+    assert_partial_numeric_issues(
         Schema::Conditions,
         input,
+        json!([0, "and", 0]),
         vec![
             required(json!([0, "and", 1, "entity_id"])),
             required(json!([0, "and", 1, "state"])),
@@ -559,23 +596,26 @@ fn malformed_template_shorthand_does_not_inherit_unsupported_sibling_state() {
         malformed.clone(),
         vec![expected_dictionary(json!([]))],
     );
-    assert_source_issues(
+    assert_partial_numeric_issues(
         Schema::Conditions,
         json!([malformed, numeric_child()]),
+        json!([1]),
         vec![expected_dictionary(json!([0]))],
     );
-    assert_source_issues(
+    assert_partial_numeric_issues(
         Schema::Conditions,
         json!([numeric_child(), malformed]),
+        json!([0]),
         vec![expected_dictionary(json!([1]))],
     );
 }
 
 #[test]
 fn template_shorthand_with_unknown_filter_keeps_its_nested_dictionary_error() {
-    assert_source_issues(
+    assert_partial_numeric_issues(
         Schema::Condition,
         json!({"and":[numeric_child(),"{{ 1 | arch_review_missing }}"]}),
+        json!(["and", 0]),
         vec![expected_dictionary(json!(["and", 1]))],
     );
 }

@@ -70,6 +70,26 @@ fn assert_script_diagnostics(input: DraftInput, expected: Value) {
     assert_eq!(json!(errors), expected);
 }
 
+fn assert_partial_script_diagnostics(
+    input: DraftInput,
+    path: Value,
+    feature: &str,
+    expected: Value,
+) {
+    let (issues, unsupported) = match normalize_script(&input) {
+        Err(ConfigError::PartialInvalid {
+            issues,
+            unsupported,
+        }) => (issues, Some(unsupported)),
+        Err(ConfigError::Invalid(issues)) => (issues, None),
+        result => panic!("expected known script diagnostics, got {result:?}"),
+    };
+    assert_eq!(json!(issues), expected);
+    let unsupported = unsupported.expect("known diagnostics must carry the incomplete status");
+    assert_eq!(json!(unsupported.path), path);
+    assert_eq!(unsupported.feature, feature);
+}
+
 #[test]
 fn if_reports_nested_missing_state_and_missing_then() {
     assert_script_diagnostics(
@@ -133,8 +153,10 @@ fn if_reports_header_errors_before_extra_key() {
 
 #[test]
 fn script_reports_invalid_siblings_on_both_sides_of_valid_unsupported_step() {
-    assert_script_diagnostics(
+    assert_partial_script_diagnostics(
         draft(&json!([{"not":false},{"delay":1},{"condition":"template"}])),
+        json!([1]),
+        "script action schema outside condition validation",
         json!([
             {"path":[0,"not"],"code":null,"message":"Expected a dictionary"},
             {"path":[2,"value_template"],"code":"required","message":"required key not provided"}
@@ -143,9 +165,48 @@ fn script_reports_invalid_siblings_on_both_sides_of_valid_unsupported_step() {
 }
 
 #[test]
+fn unchecked_script_step_does_not_mask_sibling_if_errors_or_look_fully_validated() {
+    // Stock also reports [0, "entity_id"], which the unchecked step does not validate.
+    assert_partial_script_diagnostics(
+        draft(&json!([
+            {"condition":"numeric_state"},
+            {"if":{"condition":"state","entity_id":"light.room","state":"on"},"else":1}
+        ])),
+        json!([0]),
+        "numeric_state condition outside draft validation",
+        json!([
+            {"path":[1,"else"],"code":null,"message":"expected dictionary"},
+            {"path":[1,"then"],"code":"required","message":"required key not provided"}
+        ]),
+    );
+}
+
+#[test]
+fn if_merges_two_partial_branches_and_a_later_error_in_source_order() {
+    let input = DraftInput::from_json(
+        r#"[{"then":[{"delay":1},false],
+             "if":[{"and":[{"condition":"numeric_state"}],"or":[]}],
+             "else":{"condition":"template"}}]"#,
+    )
+    .unwrap();
+    assert_partial_script_diagnostics(
+        input,
+        json!([0, "then", 0]),
+        "script action schema outside condition validation",
+        json!([
+            {"path":[0,"then",1],"code":null,"message":"expected dictionary"},
+            {"path":[0,"if",0,"or"],"code":"extra_keys_not_allowed","message":"not a valid option"},
+            {"path":[0,"else","value_template"],"code":"required","message":"required key not provided"}
+        ]),
+    );
+}
+
+#[test]
 fn service_and_service_template_report_the_named_exclusion_group() {
-    assert_script_diagnostics(
+    assert_partial_script_diagnostics(
         draft(&json!([{"service":"light.turn_on","service_template":"{{ x }}"}])),
+        json!([0, "service_template"]),
+        "templated script service names",
         json!([{
             "path":[0,"service name"],"code":"exclusive",
             "message":"two or more values in the same group of exclusion 'service name'"

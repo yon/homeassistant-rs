@@ -8,6 +8,7 @@ use thiserror::Error;
 mod budget;
 mod model;
 mod parse;
+pub mod scalar;
 
 pub use budget::check_draft_depth;
 use model::{projected_list, Checked};
@@ -124,6 +125,13 @@ fn matching_chars(allowed: &[char], input: &[char]) -> usize {
         + matching_chars(&allowed[a + len..], &input[b + len..])
 }
 
+/// The first source location whose validation the draft checker could not complete.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct UnsupportedReason {
+    pub path: Vec<PathPart>,
+    pub feature: String,
+}
+
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum ConfigError {
     #[error("Invalid condition configuration: {0:?}")]
@@ -133,6 +141,45 @@ pub enum ConfigError {
         path: Vec<PathPart>,
         feature: String,
     },
+    /// Known issues in source order. Other issues may exist in the unchecked draft.
+    #[error("Incomplete condition validation: {issues:?}; unsupported: {unsupported:?}")]
+    PartialInvalid {
+        issues: Vec<Issue>,
+        unsupported: UnsupportedReason,
+    },
+}
+
+impl ConfigError {
+    /// Combine failures in validation order, keeping every known issue and the
+    /// first reason validation is incomplete.
+    pub fn followed_by(self, next: Self) -> Self {
+        let (mut issues, unsupported) = self.into_parts();
+        let (next_issues, next_unsupported) = next.into_parts();
+        issues.extend(next_issues);
+        match unsupported.or(next_unsupported) {
+            Some(UnsupportedReason { path, feature }) if issues.is_empty() => {
+                Self::Unsupported { path, feature }
+            }
+            Some(unsupported) => Self::PartialInvalid {
+                issues,
+                unsupported,
+            },
+            None => Self::Invalid(issues),
+        }
+    }
+
+    fn into_parts(self) -> (Vec<Issue>, Option<UnsupportedReason>) {
+        match self {
+            Self::Invalid(issues) => (issues, None),
+            Self::Unsupported { path, feature } => {
+                (Vec::new(), Some(UnsupportedReason { path, feature }))
+            }
+            Self::PartialInvalid {
+                issues,
+                unsupported,
+            } => (issues, Some(unsupported)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -220,12 +267,13 @@ fn check(
             .map(CheckedInput::Single),
         Schema::Conditions => Some(CheckedInput::List(parser.list(input, path))),
     };
-    // An unsupported child cannot make errors owned by other fields disappear.
-    if !parser.errors.is_empty() {
-        return Err(ConfigError::Invalid(parser.errors));
-    }
-    if let Some(unsupported) = parser.unsupported {
-        return Err(unsupported);
+    match (parser.errors.is_empty(), parser.unsupported) {
+        (false, Some(unsupported)) => {
+            return Err(ConfigError::Invalid(parser.errors).followed_by(unsupported));
+        }
+        (false, None) => return Err(ConfigError::Invalid(parser.errors)),
+        (true, Some(unsupported)) => return Err(unsupported),
+        (true, None) => {}
     }
     parsed.ok_or_else(|| ConfigError::Unsupported {
         path: path.to_vec(),

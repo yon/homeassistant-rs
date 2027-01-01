@@ -357,15 +357,9 @@ fn combine<A, B, T>(
     second: Result<B, ConfigError>,
     checked: impl FnOnce(A, B) -> T,
 ) -> Result<T, ConfigError> {
-    use ConfigError::Invalid;
     match (first, second) {
         (Ok(first), Ok(second)) => Ok(checked(first, second)),
-        (Err(Invalid(mut first)), Err(Invalid(second))) => {
-            first.extend(second);
-            Err(Invalid(first))
-        }
-        // An unsupported step cannot hide invalid configuration in another step.
-        (Err(error @ Invalid(_)), _) | (_, Err(error @ Invalid(_))) => Err(error),
+        (Err(first), Err(second)) => Err(first.followed_by(second)),
         (Err(error), _) | (_, Err(error)) => Err(error),
     }
 }

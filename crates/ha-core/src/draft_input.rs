@@ -1,7 +1,7 @@
 //! Raw JSON input for draft validation. Object order belongs to the source.
 
-use serde::de::{MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserializer, Serialize, Serializer};
 use serde_json::Number;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -114,10 +114,15 @@ impl DraftInput {
     pub const NULL: Self = Self(Node::Null);
 
     /// Reject integer tokens outside `i64::MIN..=u64::MAX` as unsupported draft
-    /// data. Decimal and exponent forms follow the JSON float contract.
+    /// data. Integer `-0` is zero; decimal and exponent forms round directly to
+    /// finite `f64` values.
     pub fn from_json(source: &str) -> Result<Self, serde_json::Error> {
-        check_integer_range(source)?;
-        serde_json::from_str::<DecodedDraft>(source).map(|decoded| decoded.0)
+        let mut numbers = DraftNumbers::new(number_tokens(source));
+        let mut decoder = serde_json::Deserializer::from_str(source);
+        let draft = NodeVisitor(&mut numbers)
+            .deserialize(&mut decoder)
+            .and_then(|draft| decoder.end().map(|()| draft));
+        numbers.finish(draft)
     }
 
     pub fn kind(&self) -> DraftKind<'_> {
@@ -161,46 +166,43 @@ impl DraftInput {
     }
 }
 
-// Serde JSON can dispatch an out-of-range integer to visit_f64, where its
-// original type and digits are gone. Check integer tokens on the input bytes.
-// The actual decoder still owns JSON syntax, float parsing and nesting limits.
-fn check_integer_range(source: &str) -> Result<(), serde_json::Error> {
+// Borrow candidate number spans without parsing the JSON structure. Serde
+// still checks strings, number syntax, object and array structure, and depth.
+fn number_tokens(source: &str) -> impl Iterator<Item = &str> {
     let mut bytes = source.bytes().enumerate().peekable();
-    while let Some((start, byte)) = bytes.next() {
-        match byte {
-            b'"' => {
-                while let Some((_, byte)) = bytes.next() {
-                    match byte {
-                        b'\\' => {
-                            bytes.next();
+    std::iter::from_fn(move || {
+        while let Some((start, byte)) = bytes.next() {
+            match byte {
+                b'"' => {
+                    while let Some((_, byte)) = bytes.next() {
+                        match byte {
+                            b'\\' => {
+                                bytes.next();
+                            }
+                            b'"' => break,
+                            _ => {}
                         }
-                        b'"' => break,
-                        _ => {}
                     }
                 }
-            }
-            b'-' | b'0'..=b'9' => {
-                while bytes
-                    .next_if(|&(_, byte)| {
-                        matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
-                    })
-                    .is_some()
-                {}
-                let end = match bytes.peek() {
-                    Some(&(end, b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b'}')) => end,
-                    Some(_) => continue,
-                    None => source.len(),
-                };
-                if is_wide_integer(&source[start..end]) {
-                    return Err(serde::de::Error::custom(
-                        "unsupported draft integer outside the 64-bit JSON integer range",
-                    ));
+                b'-' | b'0'..=b'9' => {
+                    while bytes
+                        .next_if(|&(_, byte)| {
+                            matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                        })
+                        .is_some()
+                    {}
+                    let end = match bytes.peek() {
+                        Some(&(end, b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b'}')) => end,
+                        Some(_) => continue,
+                        None => source.len(),
+                    };
+                    return Some(&source[start..end]);
                 }
+                _ => {}
             }
-            _ => {}
         }
-    }
-    Ok(())
+        None
+    })
 }
 
 fn is_wide_integer(token: &str) -> bool {
@@ -218,18 +220,85 @@ fn is_wide_integer(token: &str) -> bool {
     }
 }
 
-// Keep Deserialize private to the guarded entry point and its recursive visitor.
-struct DecodedDraft(DraftInput);
+struct DraftNumbers<I> {
+    tokens: I,
+    wide_integer: bool,
+    unverified_float: bool,
+}
 
-impl<'de> Deserialize<'de> for DecodedDraft {
-    fn deserialize<D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
-        input.deserialize_any(NodeVisitor).map(DraftInput).map(Self)
+impl<'a, I: Iterator<Item = &'a str>> DraftNumbers<I> {
+    fn new(tokens: I) -> Self {
+        Self {
+            tokens,
+            wide_integer: false,
+            unverified_float: false,
+        }
+    }
+
+    fn next_float_visit(&mut self) -> Option<&'a str> {
+        self.tokens.find(|token| {
+            let wide = is_wide_integer(token);
+            self.wide_integer |= wide;
+            // Serde also sends out-of-range integers and integer -0 to visit_f64.
+            wide || *token == "-0" || token.contains(['.', 'e', 'E'])
+        })
+    }
+
+    fn read_float_visit(&mut self) -> Node {
+        let number = match self.next_float_visit() {
+            Some(_) if self.wide_integer => {
+                // The range guard rejects this draft even if Serde parses the token.
+                None
+            }
+            Some("-0") => Some(0.into()),
+            Some(token) => token.parse::<f64>().ok().and_then(Number::from_f64),
+            None => None,
+        };
+        if let Some(number) = number {
+            Node::Number(number)
+        } else {
+            // Let Serde finish checking syntax before surfacing a number error.
+            self.unverified_float = true;
+            Node::Null
+        }
+    }
+
+    fn finish(
+        mut self,
+        draft: Result<DraftInput, serde_json::Error>,
+    ) -> Result<DraftInput, serde_json::Error> {
+        // Preserve the range guard even when Serde refuses a number before visiting it.
+        let mut unconsumed = false;
+        while !self.wide_integer && self.next_float_visit().is_some() {
+            unconsumed = true;
+        }
+        if self.wide_integer {
+            return Err(serde::de::Error::custom(
+                "unsupported draft integer outside the 64-bit JSON integer range",
+            ));
+        }
+        let draft = draft?;
+        if unconsumed || self.unverified_float {
+            return Err(serde::de::Error::custom(
+                "could not verify draft float against its JSON token",
+            ));
+        }
+        Ok(draft)
     }
 }
 
-struct NodeVisitor;
+// The private seed passes one number cursor through all visits in source order.
+struct NodeVisitor<'a, I>(&'a mut DraftNumbers<I>);
 
-impl<'de> Visitor<'de> for NodeVisitor {
+impl<'de, 'a, I: Iterator<Item = &'a str>> DeserializeSeed<'de> for NodeVisitor<'_, I> {
+    type Value = DraftInput;
+
+    fn deserialize<D: Deserializer<'de>>(self, input: D) -> Result<DraftInput, D::Error> {
+        input.deserialize_any(self).map(DraftInput)
+    }
+}
+
+impl<'de, 'a, I: Iterator<Item = &'a str>> Visitor<'de> for NodeVisitor<'_, I> {
     type Value = Node;
 
     fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -248,10 +317,8 @@ impl<'de> Visitor<'de> for NodeVisitor {
     fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Node, E> {
         Ok(Node::Number(value.into()))
     }
-    fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Node, E> {
-        Number::from_f64(value)
-            .map(Node::Number)
-            .ok_or_else(|| E::custom("expected a finite JSON number"))
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Node, E> {
+        Ok(self.0.read_float_visit())
     }
     fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Node, E> {
         self.visit_string(value.into())
@@ -262,7 +329,7 @@ impl<'de> Visitor<'de> for NodeVisitor {
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut input: A) -> Result<Node, A::Error> {
         let mut children = Vec::new();
-        while let Some(DecodedDraft(child)) = input.next_element()? {
+        while let Some(child) = input.next_element_seed(NodeVisitor(self.0))? {
             children.push(child);
         }
         Ok(Node::Array(children))
@@ -270,7 +337,8 @@ impl<'de> Visitor<'de> for NodeVisitor {
 
     fn visit_map<A: MapAccess<'de>>(self, mut input: A) -> Result<Node, A::Error> {
         let mut children = DraftObject::new();
-        while let Some((key, DecodedDraft(child))) = input.next_entry()? {
+        while let Some(key) = input.next_key()? {
+            let child = input.next_value_seed(NodeVisitor(self.0))?;
             // Replacing a duplicate retains its first slot and last value.
             children.insert(key, child);
         }

@@ -95,3 +95,69 @@ fn call_syntax_does_not_change_filter_short_circuiting_or_scan_literal_text() {
         assert_eq!(validate_draft(source), Ok(()), "{source}");
     }
 }
+
+fn assert_repeated_keywords<const N: usize>(cases: [(&str, &str); N]) {
+    // These reach the stock compiler and raise Python SyntaxError after Jinja parses them.
+    assert_eq!(
+        cases.map(|(source, _)| validate_draft(source)),
+        cases.map(|(_, name)| Err(DraftValidationError::Invalid(format!(
+            "invalid template (SyntaxError: keyword argument repeated: {name})"
+        )))),
+        "{cases:?}"
+    );
+}
+
+#[test]
+fn named_arguments_cannot_repeat_even_when_separated() {
+    assert_repeated_keywords([
+        ("{{ f(key=1, key=2) }}", "key"),
+        ("{{ f(thing=1, other=2, thing=3) }}", "thing"),
+    ]);
+}
+
+#[test]
+fn nested_calls_cannot_repeat_named_arguments() {
+    assert_repeated_keywords([("{{ outer(f(key=1, key=2)) }}", "key")]);
+}
+
+#[test]
+fn filters_and_tests_cannot_repeat_named_arguments() {
+    assert_repeated_keywords([
+        ("{{ x | replace(old=1, old=2) }}", "old"),
+        ("{{ x is match(pattern=1, pattern=2) }}", "pattern"),
+    ]);
+}
+
+#[test]
+fn an_unselected_if_block_is_still_compiled() {
+    assert_repeated_keywords([("{% if false %}{{ f(key=1, key=2) }}{% endif %}", "key")]);
+}
+
+#[test]
+fn a_logical_operand_that_can_be_evaluated_is_still_compiled() {
+    assert_repeated_keywords([
+        ("{{ true and f(key=1, key=2) }}", "key"),
+        ("{{ flag and f(key=1, key=2) }}", "key"),
+    ]);
+}
+
+#[test]
+fn a_folded_logical_expression_can_compile_with_repeated_keywords() {
+    for source in [
+        "{{ false and f(key=1, key=2) }}",
+        "{{ true or f(key=1, key=2) }}",
+    ] {
+        assert_eq!(validate_draft(source), Ok(()), "{source}");
+    }
+}
+
+#[test]
+fn keyword_names_only_need_to_be_unique_within_each_call() {
+    for source in [
+        "{{ f(key=1, other=2) }}",
+        "{{ f(key=g(key=1)) }}",
+        "{{ 'f(key=1, key=2)' }}",
+    ] {
+        assert_eq!(validate_draft(source), Ok(()), "{source}");
+    }
+}
