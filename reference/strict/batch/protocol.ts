@@ -12,10 +12,11 @@ type ConditionPath = (number | string)[];
 type ConditionResult =
   | { ok: { value: unknown; templates: { path: ConditionPath; source: string }[] } }
   | { error: { code: 'ValidationError'; errors: { path: ConditionPath; message: string; code: string | null }[] } };
-type ConditionInvocation = { op: typeof conditionOperation; phase: 'call'; args: ReturnType<typeof conditionArguments> };
+type ConditionArgs = ReturnType<typeof conditionArguments>;
+type ConditionInvocation = Readonly<{ op: typeof conditionOperation; phase: 'call'; args: ConditionArgs }>;
 type ConditionMessage =
-  | (Extract<Call, { case_id: string }> & ConditionInvocation)
-  | (Omit<Trace, 'result'> & ConditionInvocation & { result: ConditionResult })
+  | (Omit<Extract<Call, { case_id: string }>, keyof ConditionInvocation> & ConditionInvocation)
+  | (Omit<Trace, 'result' | keyof ConditionInvocation> & ConditionInvocation & { result: ConditionResult })
   | (Omit<Reply, 'result' | 'case_id'> & { case_id: string; result: ConditionResult })
   | Exclude<Observation, Trace>;
 
@@ -89,26 +90,53 @@ export function conditionArguments(args: RecordValue) {
   const { schema, input } = args;
   assert(schema === 'condition' || schema === 'conditions' || schema === 'condition_action' || schema === 'script',
     'Unknown condition schema');
-  return { schema, input };
+  return { schema, input } as const;
 }
 
-function checkConditionPath(path: unknown) {
+function conditionPath(path: unknown): ConditionPath {
   assert(Array.isArray(path) && path.every(part => typeof part === 'string' ||
-    (Number.isSafeInteger(part) && part >= 0)), 'Invalid condition path');
+    (typeof part === 'number' && Number.isSafeInteger(part) && part >= 0 && !Object.is(part, -0))),
+  'Invalid condition path');
+  return path;
 }
 
-export function conditionResult(value: unknown): ConditionResult {
+function conditionObject(value: unknown): value is RecordValue {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !finiteWireNumber(value);
+}
+
+function conditionChild(value: unknown, part: string | number): unknown {
+  if (Array.isArray(value)) {
+    assert(typeof part === 'number' && part < value.length && Object.hasOwn(value, part),
+      'Invalid condition template array index');
+    return value[part];
+  }
+  assert(conditionObject(value) && typeof part === 'string' && Object.hasOwn(value, part),
+    'Invalid condition template member');
+  return value[part];
+}
+
+export function conditionResult(value: unknown, schema?: ConditionArgs['schema']): ConditionResult {
   const result = object(value, 'condition result');
   if (Object.hasOwn(result, 'ok')) {
     shape(result, 'ok', 'condition result');
     const success = object(result.ok, 'condition success');
     shape(success, 'value templates', 'condition success');
+    const expectsList = schema === 'conditions' || schema === 'script';
+    const validValue = Array.isArray(success.value) ? schema === undefined || expectsList :
+      !expectsList && conditionObject(success.value);
+    assert(validValue, 'Invalid condition success value for schema');
     assert(Array.isArray(success.templates), 'Invalid condition templates');
+    const paths = new Set<string>();
     for (const item of success.templates) {
       const template = object(item, 'condition template');
       shape(template, 'path source', 'condition template');
-      checkConditionPath(template.path);
+      const path = conditionPath(template.path);
+      const key = JSON.stringify(path);
+      assert(path.length > 0 && !paths.has(key), 'Empty or duplicate condition template path');
+      paths.add(key);
       assert(typeof template.source === 'string', 'Invalid condition template source');
+      assert.equal(path.reduce<unknown>(conditionChild, success.value), template.source,
+        'Condition template source does not match value');
     }
   } else {
     shape(result, 'error', 'condition result');
@@ -116,12 +144,17 @@ export function conditionResult(value: unknown): ConditionResult {
     shape(error, 'code errors', 'condition error');
     assert.equal(error.code, 'ValidationError', 'Unexpected condition error code');
     assert(Array.isArray(error.errors) && error.errors.length > 0, 'Missing condition diagnostics');
+    const diagnostics = new Set<string>();
     for (const item of error.errors) {
       const diagnostic = object(item, 'condition diagnostic');
       shape(diagnostic, 'path message code', 'condition diagnostic');
-      checkConditionPath(diagnostic.path);
-      assert(typeof diagnostic.message === 'string' && (diagnostic.code === null || typeof diagnostic.code === 'string'),
+      const path = conditionPath(diagnostic.path);
+      const { message, code } = diagnostic;
+      assert(text(message) && (code === null || typeof code === 'string'),
         'Invalid condition diagnostic');
+      const key = JSON.stringify([path, message, code]);
+      assert(!diagnostics.has(key), 'Duplicate condition diagnostic');
+      diagnostics.add(key);
     }
   }
   return result as ConditionResult;
@@ -139,7 +172,8 @@ function invocation(value: RecordValue, checkedUnitInput: boolean, suite: WireSu
   if (suite === 'conditions') {
     assert(value.op === conditionOperation && value.phase === 'call', 'Unexpected condition invocation');
     conditionScope(value);
-    conditionArguments(args);
+    const { schema } = conditionArguments(args);
+    if (value.kind === 'trace') conditionResult(value.result, schema);
     return;
   }
   if (suite === 'template') {
@@ -297,6 +331,8 @@ export function readBatchMessage(line: string, runId: string, suite: WireSuite):
     const message = checkMessage(parseUniqueJson(line, 'lossless', undefined, capture), runId, false, suite);
     if (message.kind === 'call') {
       assert(capture.args !== undefined, 'Missing source condition arguments');
+      Object.freeze(message.args);
+      Object.freeze(message);
       conditionSources.set(message, capture.args);
     }
     return message;
@@ -330,10 +366,7 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
         assert.deepEqual(value.args, {}, 'Invalid catalog arguments');
       } else {
         invocation(value, checkedUnitInput, suite);
-        if (isTrace) {
-          if (suite === 'conditions') conditionResult(value.result);
-          else result(value.result, false, suite, value.op);
-        }
+        if (isTrace && suite !== 'conditions') result(value.result, false, suite, value.op);
       }
       break;
     }
@@ -405,7 +438,10 @@ export function bindRustReply(line: string, requestId: string, call: Call): stri
   assert(header && line.endsWith('}'), 'Invalid Rust reply fields');
   assert.equal(header[1], requestId, 'Wrong Rust reply request identity');
   const rawResult = line.slice(header[0].length, -1);
-  if (call.op === conditionOperation) conditionResult(parseUniqueJson(rawResult, 'lossless'));
+  if (call.op === conditionOperation) {
+    const { schema } = conditionArguments(call.args);
+    conditionResult(parseUniqueJson(rawResult, 'lossless'), schema);
+  }
   else if (call.op === 'template.validate') result(parseUniqueJson(rawResult), false, 'template');
   else if (call.op.startsWith('scaling.')) result(parseUniqueJson(rawResult), false, 'scaling');
   else if (call.op.startsWith('unit_system.')) {

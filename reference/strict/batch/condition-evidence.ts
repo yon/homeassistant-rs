@@ -11,7 +11,7 @@ function conditionCall(line: string, kind: 'call' | 'trace') {
   assert(typeof node_id === 'string' && node_id.length > 0, 'Missing condition node id');
   const { schema, input } = conditionArguments(object(record.args, 'condition arguments'));
   return { ...conditionScope(record), node_id, schema, input, inputOrder: keyOrder(input),
-    result: kind === 'trace' ? conditionResult(record.result) : undefined };
+    result: kind === 'trace' ? conditionResult(record.result, schema) : undefined };
 }
 
 // The stock inventory and case phases are checked separately from captured calls.
@@ -57,7 +57,7 @@ export function verifyOrderedConditionCalls(stock: readonly string[], presented:
       assert.deepEqual(call.inputOrder, expected.inputOrder, `Wrong ${lane} source input order: ${where}`);
     }
     matchingReply(request, scope);
-    const rawResult = conditionResult(reply.result);
+    const rawResult = conditionResult(reply.result, request.schema);
     assert.deepEqual(rawResult, actual.result, `Raw result differs from presented result: ${where}`);
     assert.deepEqual(actual.result, expected.result, `Wrong stock result: ${where}`);
   }
