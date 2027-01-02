@@ -1,64 +1,15 @@
 import { strict as assert } from 'node:assert';
 import type { Exchange } from './evidence';
-import { matchingReply, object, readOrderedJson, shape, uuid } from './protocol';
-
-function conditionScope({ v, run_id, case_id, seq }: Record<string, unknown>) {
-  assert.equal(v, 1, 'Unexpected condition evidence version');
-  assert(typeof run_id === 'string', 'Missing condition run id');
-  uuid(run_id);
-  assert(typeof case_id === 'string' && case_id.startsWith(`${run_id}:`), 'Wrong condition case identity');
-  const index = case_id.slice(run_id.length + 1);
-  assert(/^[1-9][0-9]*$/u.test(index), 'Invalid condition case index');
-  assert(typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0, 'Invalid condition sequence');
-  return { run_id, case_id, index, seq };
-}
-
-function checkPath(path: unknown) {
-  assert(Array.isArray(path) && path.every(part => typeof part === 'string' ||
-    (Number.isSafeInteger(part) && part >= 0)), 'Invalid condition path');
-}
-
-function conditionResult(value: unknown) {
-  const result = object(value, 'condition result');
-  if (Object.hasOwn(result, 'ok')) {
-    shape(result, 'ok', 'condition result');
-    const success = object(result.ok, 'condition success');
-    shape(success, 'value templates', 'condition success');
-    assert(Array.isArray(success.templates), 'Invalid condition templates');
-    for (const item of success.templates) {
-      const template = object(item, 'condition template');
-      shape(template, 'path source', 'condition template');
-      checkPath(template.path);
-      assert(typeof template.source === 'string', 'Invalid condition template source');
-    }
-  } else {
-    shape(result, 'error', 'condition result');
-    const error = object(result.error, 'condition error');
-    shape(error, 'code errors', 'condition error');
-    assert.equal(error.code, 'ValidationError', 'Unexpected condition error code');
-    assert(Array.isArray(error.errors) && error.errors.length > 0, 'Missing condition diagnostics');
-    for (const item of error.errors) {
-      const diagnostic = object(item, 'condition diagnostic');
-      shape(diagnostic, 'path message code', 'condition diagnostic');
-      checkPath(diagnostic.path);
-      assert(typeof diagnostic.message === 'string' && (diagnostic.code === null || typeof diagnostic.code === 'string'),
-        'Invalid condition diagnostic');
-    }
-  }
-  return result;
-}
+import { conditionArguments, conditionOperation, conditionResult, conditionScope, matchingReply, object, readOrderedJson, shape } from './protocol';
 
 function conditionCall(line: string, kind: 'call' | 'trace') {
   const { value, keyOrder } = readOrderedJson(line);
   const record = object(value, 'condition invocation');
   shape(record, `v run_id kind case_id node_id seq phase op args${kind === 'trace' ? ' result' : ''}`, 'condition invocation');
-  assert(record.kind === kind && record.op === 'condition.normalize' && record.phase === 'call', 'Unexpected condition invocation');
+  assert(record.kind === kind && record.op === conditionOperation && record.phase === 'call', 'Unexpected condition invocation');
   const { node_id } = record;
   assert(typeof node_id === 'string' && node_id.length > 0, 'Missing condition node id');
-  const args = object(record.args, 'condition arguments');
-  shape(args, 'schema input', 'condition arguments');
-  const { schema, input } = args;
-  assert(['condition', 'conditions', 'condition_action', 'script'].some(name => schema === name), 'Unknown condition schema');
+  const { schema, input } = conditionArguments(object(record.args, 'condition arguments'));
   return { ...conditionScope(record), node_id, schema, input, inputOrder: keyOrder(input),
     result: kind === 'trace' ? conditionResult(record.result) : undefined };
 }
