@@ -1,38 +1,74 @@
 //! Dispatch registry-backed light commands without access to observed state.
 
 use std::collections::HashSet;
+#[cfg(feature = "python")]
 use std::sync::Arc;
 
 use ha_core::{EntityId, ServiceCall};
+#[cfg(feature = "python")]
 use ha_py_bridge::py_bridge::{call_python_entity_service_async, AsyncBridge};
-use ha_service_registry::{ServiceDescription, ServiceError, ServiceRegistry, ServiceResult};
+#[cfg(feature = "python")]
+use ha_service_registry::{ServiceDescription, ServiceRegistry};
+use ha_service_registry::{ServiceError, ServiceResult};
 use serde_json::Value;
+#[cfg(feature = "python")]
 use tracing::{debug, warn};
 
 #[derive(Clone, Copy)]
-enum LightCommand {
+pub(super) enum LightCommand {
     Toggle,
     TurnOff,
     TurnOn,
 }
 
 impl LightCommand {
+    pub(super) const ALL: [Self; 3] = [Self::TurnOn, Self::TurnOff, Self::Toggle];
+
+    #[cfg(feature = "python")]
     fn from_service(service: &str) -> Option<Self> {
-        match service {
-            "toggle" => Some(Self::Toggle),
-            "turn_off" => Some(Self::TurnOff),
-            "turn_on" => Some(Self::TurnOn),
-            _ => None,
-        }
+        Self::ALL
+            .into_iter()
+            .find(|command| command.service() == service)
     }
 
-    fn service(self) -> &'static str {
+    pub(super) fn service(self) -> &'static str {
         match self {
             Self::Toggle => "toggle",
             Self::TurnOff => "turn_off",
             Self::TurnOn => "turn_on",
         }
     }
+
+    /// Generic light commands stay unavailable until checked grants (#79)
+    /// and a native provider are in place.
+    pub(super) fn reject_unavailable(self, call: ServiceCall) -> ServiceResult {
+        self.execute(call, |_, _, _| Err(DispatchFailure::Unavailable))
+    }
+
+    fn execute(
+        self,
+        call: ServiceCall,
+        send: impl FnMut(&EntityId, LightCommand, &Value) -> Result<(), DispatchFailure>,
+    ) -> ServiceResult {
+        CheckedLightRequest::new(self, call.service_data)?.dispatch(send)
+    }
+}
+
+fn is_light_domain(domain: &str) -> bool {
+    domain == "light"
+}
+
+pub(super) fn includes_light_target(target: &Value) -> bool {
+    fn names_light(value: &Value) -> bool {
+        value
+            .as_str()
+            .and_then(|id| id.split_once('.'))
+            .is_some_and(|(domain, _)| is_light_domain(domain))
+    }
+    names_light(target)
+        || target
+            .as_array()
+            .is_some_and(|ids| ids.iter().any(names_light))
 }
 
 struct CheckedLightRequest {
@@ -61,7 +97,7 @@ impl CheckedLightRequest {
         for id in ids {
             let id = id.as_str().ok_or_else(invalid_targets)?;
             let entity = id.parse::<EntityId>().map_err(|_| invalid_targets())?;
-            if entity.domain() != "light" {
+            if !is_light_domain(entity.domain()) {
                 return Err(invalid_targets());
             }
             if seen.insert(id) {
@@ -109,6 +145,7 @@ impl CheckedLightRequest {
 
 enum DispatchFailure {
     Unavailable,
+    #[cfg(feature = "python")]
     Unconfirmed,
 }
 
@@ -116,6 +153,7 @@ impl DispatchFailure {
     fn message(&self) -> &'static str {
         match self {
             Self::Unavailable => "dispatcher unavailable",
+            #[cfg(feature = "python")]
             Self::Unconfirmed => "dispatch outcome unconfirmed",
         }
     }
@@ -123,13 +161,14 @@ impl DispatchFailure {
 
 /// The light handler receives dispatch access only. Observation stays with the
 /// provider's existing path, including any optimistic state it owns.
+#[cfg(feature = "python")]
 pub(super) fn register(
     services: &ServiceRegistry,
     description: ServiceDescription,
     bridge: Option<Arc<AsyncBridge>>,
 ) {
     register_with_dispatch(services, description, move |entity, command, options| {
-        let bridge = bridge.as_deref().ok_or(DispatchFailure::Unavailable)?;
+        let bridge = bridge.as_ref().ok_or(DispatchFailure::Unavailable)?;
         match call_python_entity_service_async(
             bridge,
             &entity.to_string(),
@@ -137,8 +176,7 @@ pub(super) fn register(
             options.clone(),
         ) {
             Ok(true) => Ok(()),
-            // The legacy adapter can return false after a command was sent.
-            // Treat it as uncertain and do not fall back or retry.
+            // The bridge may fail after sending. Never fall back or retry.
             Ok(false) => Err(DispatchFailure::Unconfirmed),
             Err(error) => {
                 debug!(%entity, service = command.service(), %error, "Light dispatch did not confirm an outcome");
@@ -148,6 +186,7 @@ pub(super) fn register(
     });
 }
 
+#[cfg(feature = "python")]
 fn register_with_dispatch(
     services: &ServiceRegistry,
     description: ServiceDescription,
@@ -163,11 +202,11 @@ fn register_with_dispatch(
     };
     services.register_with_description(description, move |call: ServiceCall| {
         let send = send.clone();
-        async move { CheckedLightRequest::new(command, call.service_data)?.dispatch(send) }
+        async move { command.execute(call, send) }
     });
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "python"))]
 mod tests {
     use super::*;
     use crate::tests::{create_test_hass, light_api_request, with_light_test_api};
