@@ -79,3 +79,71 @@ fn raw_text_does_not_enter_the_template_grammar() {
     let source = "{% raw %}{{ value is defined is defined }}{% for a, in items %}{% endraw %}";
     assert_eq!(validate_draft(source), Ok(()));
 }
+
+const CAPTURE_TARGET_ERROR: &str =
+    "invalid template (TemplateSyntaxError: Expected an expression, got 'end of statement block')";
+const MISSING_ENDIF: &str = "invalid template (TemplateSyntaxError: Unexpected end of template. \
+    Jinja was looking for the following tags: 'elif' or 'else' or 'endif'. \
+    The innermost block that needs to be closed is 'if'.)";
+
+#[test]
+fn a_capture_block_requires_an_assignment_target() {
+    assert_invalid("{% set %}x{% endset %}", CAPTURE_TARGET_ERROR);
+}
+
+#[test]
+fn an_unreachable_capture_still_requires_a_target_before_folding() {
+    assert_invalid(
+        "{% if false %}{%- set\n-%}body{%- endset -%}{% endif %}",
+        CAPTURE_TARGET_ERROR,
+    );
+}
+
+#[test]
+fn named_captures_and_explicit_empty_tuple_assignments_are_valid() {
+    for source in ["{% set capture %}x{% endset %}", "{% set () = () %}"] {
+        assert_eq!(validate_draft(source), Ok(()), "{source}");
+    }
+}
+
+#[test]
+fn a_complete_invalid_test_chain_takes_precedence_over_an_unclosed_block() {
+    let sources = [
+        "{% if flag %}{{ x is defined is defined }}",
+        "{% for row in rows %}{{ row is not boolean is defined }}",
+    ];
+    assert_eq!(
+        sources.map(validate_draft),
+        sources.map(|_| Err(DraftValidationError::Invalid(CHAIN_ERROR.into()))),
+        "{sources:?}"
+    );
+}
+
+#[test]
+fn an_invalid_loop_target_takes_precedence_over_an_unclosed_outer_block() {
+    let cases = [
+        (
+            "{% if flag %}{% for a, in items %}{{ a }}{% endfor %}",
+            "invalid template (TemplateSyntaxError: expected token 'in', got 'items')",
+        ),
+        (
+            "{% if flag %}{% for a, b, in [[0, 1]] %}{{ a }}{% endfor %}",
+            "invalid template (TemplateSyntaxError: expected token 'in', got '[')",
+        ),
+    ];
+    assert_eq!(
+        cases.map(|(source, _)| validate_draft(source)),
+        cases.map(|(_, message)| Err(DraftValidationError::Invalid(message.into()))),
+        "{cases:?}"
+    );
+}
+
+#[test]
+fn an_otherwise_valid_template_reports_the_missing_block_end() {
+    for source in [
+        "{% if flag %}{{ x is defined }}",
+        "{% if flag %}{% for (a,) in items %}{{ a }}{% endfor %}",
+    ] {
+        assert_invalid(source, MISSING_ENDIF);
+    }
+}

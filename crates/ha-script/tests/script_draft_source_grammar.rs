@@ -46,3 +46,31 @@ fn a_valid_grouped_test_keeps_its_source_and_path_in_the_then_branch() {
         })
     );
 }
+
+#[test]
+fn a_missing_capture_target_reports_the_original_nested_template_field() {
+    let draft = json!([{
+        "if": {"condition": "state", "entity_id": "light.room", "state": "on"},
+        "then": [
+            {"condition": "template", "value_template": "true"},
+            {"condition": "template", "value_template": "{% set %}body{% endset %}"},
+        ],
+    }]);
+    let input = DraftInput::from_json(&draft.to_string()).unwrap();
+    let error = normalize_script(&input).expect_err("nested capture without a target was checked");
+    assert_eq!(
+        error,
+        ConfigError::Invalid(vec![Issue {
+            path: vec![
+                PathPart::Index(0),
+                PathPart::Key("then".into()),
+                PathPart::Index(1),
+                PathPart::Key("value_template".into()),
+            ],
+            message:
+                "invalid template (TemplateSyntaxError: Expected an expression, got 'end of statement block')"
+                    .into(),
+            code: None,
+        }])
+    );
+}

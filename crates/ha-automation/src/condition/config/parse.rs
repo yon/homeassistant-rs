@@ -21,6 +21,13 @@ pub(super) enum Diagnostic {
     Compiler(Issue),
 }
 
+enum TemplateAlternative {
+    Checked(Checked),
+    Recoverable,
+    Incomplete(Parser),
+    CompilerFailure(Parser),
+}
+
 impl Diagnostic {
     fn is_compiler(&self) -> bool {
         matches!(self, Self::Compiler(_))
@@ -261,12 +268,14 @@ impl Parser {
             }
             Some(name) => {
                 if action && dynamic(name) {
-                    let mut local = Self::new();
-                    let template = local.template_condition(map, path, CONDITION);
-                    // Only ordinary schema errors permit the custom alternative.
-                    if local.errors.is_empty() || local.errors.iter().any(Diagnostic::is_compiler) {
-                        self.absorb(local);
-                        return template;
+                    match Self::template_alternative(map, path) {
+                        TemplateAlternative::Checked(template) => return Some(template),
+                        TemplateAlternative::Recoverable => {}
+                        TemplateAlternative::Incomplete(local)
+                        | TemplateAlternative::CompilerFailure(local) => {
+                            self.absorb(local);
+                            return None;
+                        }
                     }
                 }
                 self.custom(map, selector, path)
@@ -276,6 +285,26 @@ impl Parser {
                 None
             }
         }
+    }
+
+    fn template_alternative(map: &DraftObject, path: &[PathPart]) -> TemplateAlternative {
+        let mut local = Self::new();
+        let checked = local.template_condition(map, path, CONDITION);
+        if local.errors.iter().any(Diagnostic::is_compiler) {
+            return TemplateAlternative::CompilerFailure(local);
+        }
+        if local.unsupported.is_some() {
+            return TemplateAlternative::Incomplete(local);
+        }
+        // Only a complete schema rejection permits the custom alternative.
+        if !local.errors.is_empty() {
+            return TemplateAlternative::Recoverable;
+        }
+        if let Some(checked) = checked {
+            return TemplateAlternative::Checked(checked);
+        }
+        local.unsupported(&key(path, CONDITION), "condition parser produced no form");
+        TemplateAlternative::Incomplete(local)
     }
 
     fn template_condition(

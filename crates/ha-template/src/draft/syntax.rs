@@ -25,7 +25,8 @@ pub(super) fn parse<'a>(
 pub(super) fn parse_error(
     source: &str,
     error: &Error,
-    tokens: Vec<LexToken<'_>>,
+    tokens: &[LexToken<'_>],
+    check_grammar: impl Fn(&ast::Stmt<'_>) -> Result<(), DraftValidationError>,
 ) -> DraftValidationError {
     if error.kind() == ErrorKind::SyntaxError {
         // MiniJinja rejects these lists before it can return a call AST.
@@ -38,8 +39,8 @@ pub(super) fn parse_error(
                 return issue;
             }
         }
-        if let Some(issue) = incomplete(source) {
-            return DraftValidationError::Invalid(issue.to_string());
+        if let Some(issue) = incomplete(source, check_grammar) {
+            return issue;
         }
     }
     DraftValidationError::Unsupported(format!("unmapped template syntax diagnostic: {error}"))
@@ -182,7 +183,10 @@ impl fmt::Display for Incomplete {
     }
 }
 
-fn incomplete(source: &str) -> Option<Incomplete> {
+fn incomplete(
+    source: &str,
+    check_grammar: impl Fn(&ast::Stmt<'_>) -> Result<(), DraftValidationError>,
+) -> Option<DraftValidationError> {
     let mut tokens = tokenize(source, false, Default::default(), Default::default());
     let mut blocks: Vec<Frame> = Vec::new();
     let mut print = false;
@@ -230,16 +234,29 @@ fn incomplete(source: &str) -> Option<Incomplete> {
         // Supplying the indicated grammar item must repair the parse.
         if let (Some(left), Some(right)) = (source.get(..at), source.get(at..)) {
             let repaired = format!("{left}{}{right}", hole.replacement());
-            if parses_with_closers(repaired, print, &blocks) {
-                return Some(Incomplete::PrintHole(hole));
+            // Inserting a token changes later offsets. Only suffix recovery
+            // can reuse the original source spans in the grammar walk.
+            if let Some(issue) = recover(
+                repaired,
+                print,
+                &blocks,
+                Incomplete::PrintHole(hole),
+                |_| Ok(()),
+            ) {
+                return Some(issue);
             }
         }
     }
-    if print
-        && matches!(tail, Some(PrintHole::Operand))
-        && parses_with_closers(format!("{source} 0"), true, &blocks)
-    {
-        return Some(Incomplete::OperandAtEof);
+    if print && matches!(tail, Some(PrintHole::Operand)) {
+        if let Some(issue) = recover(
+            format!("{source} 0"),
+            true,
+            &blocks,
+            Incomplete::OperandAtEof,
+            &check_grammar,
+        ) {
+            return Some(issue);
+        }
     }
     let issue = if print {
         Incomplete::Print
@@ -251,9 +268,7 @@ fn incomplete(source: &str) -> Option<Incomplete> {
         }
     };
 
-    // A closing suffix must repair the parse. This prevents misreporting bad
-    // expressions or malformed earlier statements as missing closing tokens.
-    parses_with_closers(source.to_owned(), print, &blocks).then_some(issue)
+    recover(source.to_owned(), print, &blocks, issue, check_grammar)
 }
 
 fn print_tail(previous: Option<PrintHole>, token: Token<'_>) -> Option<PrintHole> {
@@ -286,22 +301,33 @@ fn takes_operand(token: &Token<'_>) -> bool {
     )
 }
 
-fn parses_with_closers(mut completed: String, print: bool, blocks: &[Frame]) -> bool {
+fn recover(
+    mut completed: String,
+    print: bool,
+    blocks: &[Frame],
+    issue: Incomplete,
+    check_grammar: impl FnOnce(&ast::Stmt<'_>) -> Result<(), DraftValidationError>,
+) -> Option<DraftValidationError> {
     if print {
         completed.push_str(" }}");
     }
     for frame in blocks.iter().rev() {
-        if write!(completed, "{{% {} %}}", frame.close).is_err() {
-            return false;
-        }
+        write!(completed, "{{% {} %}}", frame.close).ok()?;
     }
-    machinery::parse(
+    let tree = machinery::parse(
         &completed,
         "<string>",
         Default::default(),
         Default::default(),
     )
-    .is_ok()
+    .ok()?;
+    // Repairing MiniJinja's parse is necessary but does not prove stock would
+    // reach EOF. An earlier error in the original grammar takes precedence.
+    Some(
+        check_grammar(&tree)
+            .err()
+            .unwrap_or_else(|| DraftValidationError::Invalid(issue.to_string())),
+    )
 }
 
 fn block_header<'a>(

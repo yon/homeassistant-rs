@@ -21,6 +21,102 @@ fn condition_actions_are_normalized_without_reinterpreting_custom_options() {
     );
 }
 
+fn condition_draft_alternatives(action: &str) -> [(Value, Result<Value, ConfigError>, Value); 4] {
+    let parse = |input: &str| DraftInput::from_json(input).unwrap();
+    let script = |input: &str| normalize_script(&parse(input)).map(|checked| json!(checked));
+    let value: Value = serde_json::from_str(action).unwrap();
+    [
+        (
+            json!(["condition"]),
+            config::normalize(Schema::ConditionAction, &parse(action))
+                .map(|checked| json!(checked)),
+            value.clone(),
+        ),
+        (
+            json!([0, "condition"]),
+            script(&format!("[{action}]")),
+            json!([value]),
+        ),
+        (
+            json!([0, "then", 0, "condition"]),
+            script(&format!(r#"[{{"if":[],"then":[{action}]}}]"#)),
+            json!([{"if":[],"then":[value]}]),
+        ),
+        (
+            json!([0, "else", "condition"]),
+            script(&format!(r#"[{{"if":[],"then":[],"else":{action}}}]"#)),
+            json!([{"if":[],"then":[],"else":[value]}]),
+        ),
+    ]
+}
+
+// Reduced from the stock comparison: duplicate keywords after an include and inside a macro.
+const UNCHECKED_SHORTHANDS: [&str; 2] = [
+    "{% include source %}{{ f(x=1, x=2) }}",
+    "{% macro m() %}{{ f(x=1, x=2) }}{% endmacro %}",
+];
+
+fn assert_template_is_not_checked(before: &str, after: &str) {
+    let mut failures = Vec::new();
+    for source in UNCHECKED_SHORTHANDS {
+        let action = format!(r#"{{{before}"condition":{}{after}}}"#, json!(source));
+        for (path, result, _) in condition_draft_alternatives(&action) {
+            let has_template_issue = |issues: &[Issue]| {
+                issues.iter().any(|issue| {
+                    json!(issue.path) == path && issue.message.starts_with("invalid template (")
+                })
+            };
+            let reports_template_problem = match &result {
+                Err(ConfigError::Invalid(issues)) => has_template_issue(issues),
+                Err(ConfigError::Unsupported { path: at, .. }) => json!(at) == path,
+                Err(ConfigError::PartialInvalid {
+                    issues,
+                    unsupported,
+                }) => json!(unsupported.path) == path || has_template_issue(issues),
+                Ok(_) => false,
+            };
+            if !reports_template_problem {
+                failures.push(format!("{action} at {path}: {result:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn unchecked_shorthand_without_extra_keys_keeps_its_source_path() {
+    assert_template_is_not_checked("", "");
+}
+
+#[test]
+fn extra_key_before_unchecked_shorthand_does_not_enable_custom_fallback() {
+    assert_template_is_not_checked(r#""extra":0,"#, "");
+}
+
+#[test]
+fn extra_key_after_unchecked_shorthand_does_not_enable_custom_fallback() {
+    assert_template_is_not_checked("", r#","extra":0"#);
+}
+
+#[test]
+fn known_recoverable_and_excluded_valid_shorthand_still_fall_back_to_opaque_data() {
+    for action in [
+        r#"{"condition":"{{ bad + }}"}"#,
+        r#"{"extra":0,"condition":"{{ bad + }}"}"#,
+        r#"{"condition":"{{ bad + }}","extra":0}"#,
+        r#"{"extra":0,"condition":"{{ f(x=1) }}"}"#,
+        r#"{"condition":"{{ f(x=1) }}","extra":0}"#,
+    ] {
+        for (path, result, value) in condition_draft_alternatives(action) {
+            assert_eq!(
+                result,
+                Ok(json!({"value":value,"templates":[]})),
+                "{action} at {path}"
+            );
+        }
+    }
+}
+
 #[test]
 fn nested_if_uses_condition_schema_and_retains_script_path() {
     let input =

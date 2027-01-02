@@ -12,17 +12,17 @@ pub(super) fn is_number_lex_error(error: &Error) -> bool {
     )
 }
 
-pub(super) fn check(source: &str, tokens: Vec<LexToken<'_>>) -> Result<(), DraftValidationError> {
-    let mut tokens = tokens.into_iter().peekable();
+pub(super) fn check(source: &str, tokens: &[LexToken<'_>]) -> Result<(), DraftValidationError> {
+    let mut tokens = tokens.iter().peekable();
     let mut last_end = 0;
     let mut in_print = false;
     let mut depth = 0_usize;
     while let Some(token) = tokens.next() {
         let (token, span) = match token {
-            Ok(token) => token,
+            Ok((token, span)) => (token, *span),
             Err(error) => {
                 // MiniJinja reports these errors at the end of the number it consumed.
-                if is_number_lex_error(&error) {
+                if is_number_lex_error(error) {
                     if let Some(end) = error.range().map(|range| range.start) {
                         if let Some(consumed) = source.get(last_end..end) {
                             let number =

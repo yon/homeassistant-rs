@@ -1,8 +1,31 @@
 //! Check source boundaries that the MiniJinja AST does not retain.
 
-use minijinja::machinery::{ast, tokenize, Token};
+use minijinja::machinery::{ast, tokenize, Span, Token};
 
 use super::DraftValidationError;
+
+pub(super) fn capture_target(
+    source: &str,
+    statement: Span,
+    target: &ast::Expr<'_>,
+) -> Result<(), DraftValidationError> {
+    if !matches!(target, ast::Expr::List(list) if list.items.is_empty()) {
+        return Ok(());
+    }
+    // Both a missing target and an explicit empty tuple become an empty list.
+    // The latter still has an opening parenthesis before the empty target span.
+    let prefix = source
+        .get(statement.start_offset as usize..target.span().start_offset as usize)
+        .ok_or_else(unverified)?;
+    let mut header = tokens(prefix);
+    match (header.next().transpose()?, header.next().transpose()?) {
+        (Some(Token::Ident("set")), None) => Err(invalid(
+            "Expected an expression, got 'end of statement block'",
+        )),
+        (Some(Token::Ident("set")), Some(Token::ParenOpen)) => Ok(()),
+        _ => Err(unverified()),
+    }
+}
 
 pub(super) fn test_tail(
     source: &str,

@@ -48,6 +48,12 @@ pub(crate) fn validate_draft(
     tokens: Vec<LexToken<'_>>,
     string_issue: Option<StringIssue>,
 ) -> Result<(), DraftValidationError> {
+    let constants = constant::Constants { source, strings };
+    let walk = Walk {
+        frame: Frame::CallSyntax,
+        constants: &constants,
+        loop_body: false,
+    };
     let parsed = match syntax::parse(source, "<string>", Default::default(), Default::default()) {
         Ok(parsed) => parsed,
         Err(error) => {
@@ -58,11 +64,14 @@ pub(crate) fn validate_draft(
                     issue
                 }
                 Some(_) => competing_syntax(),
-                None => syntax::parse_error(source, &error, tokens),
+                None => syntax::parse_error(source, &error, &tokens, |tree| {
+                    number::check(source, &tokens)?;
+                    walk.statement(tree)
+                }),
             })
         }
     };
-    if let Err(error) = number::check(parsed.source, tokens) {
+    if let Err(error) = number::check(parsed.source, &tokens) {
         return Err(if string_issue.is_some() {
             competing_syntax()
         } else {
@@ -74,15 +83,6 @@ pub(crate) fn validate_draft(
     }
     // The public draft entry bounds syntax before parsing. Check source grammar
     // on the whole AST before compiler checks can skip a branch.
-    let constants = constant::Constants {
-        source: parsed.source,
-        strings,
-    };
-    let walk = Walk {
-        frame: Frame::CallSyntax,
-        constants: &constants,
-        loop_body: false,
-    };
     walk.statement(&parsed.tree)?;
     Walk {
         frame: Frame::Required,
@@ -216,7 +216,13 @@ impl Walk<'_> {
                 self.expression(&node.expr)
             }
             Stmt::SetBlock(node) => {
-                if !matches!(self.frame, Frame::CallSyntax) {
+                if matches!(self.frame, Frame::CallSyntax) {
+                    source_grammar::capture_target(
+                        self.constants.source,
+                        node.span(),
+                        &node.target,
+                    )?;
+                } else {
                     assignment_target(&node.target, self.constants.source, node.span(), false)?;
                 }
                 let frame = self.with_frame(Frame::Required).compiler_scope(false);
