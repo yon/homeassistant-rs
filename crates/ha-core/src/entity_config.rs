@@ -24,9 +24,17 @@ pub struct RegistryEntryId(String);
 pub struct EntityReference(Reference);
 
 impl EntityReference {
+    /// Borrow the checked draft name if this is a named entity reference.
+    pub fn as_entity_id(&self) -> Option<&ConfigEntityName> {
+        match &self.0 {
+            Reference::Entity(name) => Some(name),
+            Reference::Registry(_) => None,
+        }
+    }
+
     /// Whether this is a named entity ID rather than a registry entry ID.
     pub fn is_entity_id(&self) -> bool {
-        matches!(self.0, Reference::Entity(_))
+        self.as_entity_id().is_some()
     }
 }
 
@@ -48,7 +56,13 @@ enum Reference {
 pub struct ConfigEntityName(String);
 
 impl ConfigEntityName {
-    fn domain(&self) -> &str {
+    /// Borrow the canonical spelling of this checked draft name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Borrow the domain of this checked draft name.
+    pub fn domain(&self) -> &str {
         self.0
             .split_once('.')
             .expect("checked entity name has a domain")
