@@ -2,6 +2,10 @@ use ha_template::{validate_draft, DraftValidationError};
 
 const CHAIN_ERROR: &str =
     "invalid template (TemplateSyntaxError: You cannot chain multiple tests with is)";
+const LOOP_SEPARATOR_ERROR: &str =
+    "invalid template (TemplateSyntaxError: expected token 'in', got 'items')";
+const PRINT_OPERAND_ERROR: &str =
+    "invalid template (TemplateSyntaxError: unexpected 'end of print statement')";
 
 fn assert_invalid(source: &str, message: &str) {
     assert_eq!(
@@ -51,7 +55,7 @@ fn grouping_or_explicit_test_arguments_allow_a_following_is_test() {
 fn an_ungrouped_single_loop_target_cannot_end_with_a_comma() {
     assert_invalid(
         "{% for a, in items %}{{ a }}{% endfor %}",
-        "invalid template (TemplateSyntaxError: expected token 'in', got 'items')",
+        LOOP_SEPARATOR_ERROR,
     );
 }
 
@@ -69,6 +73,24 @@ fn loop_targets_allow_bare_unpacking_and_grouped_trailing_commas() {
         "{% for a, b in items %}{{ a }}{% endfor %}",
         "{% for (a,) in items %}{{ a }}{% endfor %}",
         "{% for (a, b,) in items %}{{ a }}{% endfor %}",
+    ] {
+        assert_eq!(validate_draft(source), Ok(()), "{source}");
+    }
+}
+
+#[test]
+fn an_unselected_branch_still_requires_a_loop_target() {
+    assert_invalid(
+        "{% if false %}{% for in items %}x{% endfor %}{% endif %}",
+        LOOP_SEPARATOR_ERROR,
+    );
+}
+
+#[test]
+fn a_loop_target_can_be_an_explicit_empty_tuple_or_an_ordinary_name() {
+    for source in [
+        "{% for () in items %}x{% endfor %}",
+        "{% for a in items %}{{ a }}{% endfor %}",
     ] {
         assert_eq!(validate_draft(source), Ok(()), "{source}");
     }
@@ -107,6 +129,32 @@ fn named_captures_and_explicit_empty_tuple_assignments_are_valid() {
 }
 
 #[test]
+fn an_invalid_test_chain_is_reported_before_a_later_print_hole() {
+    assert_invalid("{{ x is defined is defined }}{{ 1 + }}", CHAIN_ERROR);
+}
+
+#[test]
+fn a_missing_capture_target_is_reported_before_a_later_print_hole() {
+    assert_invalid("{% set %}x{% endset %}{{ 1 + }}", CAPTURE_TARGET_ERROR);
+}
+
+#[test]
+fn an_invalid_loop_target_is_reported_before_a_later_print_hole() {
+    assert_invalid(
+        "{% for a, in items %}x{% endfor %}{{ 1 + }}",
+        LOOP_SEPARATOR_ERROR,
+    );
+}
+
+#[test]
+fn a_print_hole_is_reported_before_a_later_invalid_test_chain() {
+    assert_invalid(
+        "{{ 1 + }}{{ x is defined is defined }}",
+        PRINT_OPERAND_ERROR,
+    );
+}
+
+#[test]
 fn a_complete_invalid_test_chain_takes_precedence_over_an_unclosed_block() {
     let sources = [
         "{% if flag %}{{ x is defined is defined }}",
@@ -124,7 +172,7 @@ fn an_invalid_loop_target_takes_precedence_over_an_unclosed_outer_block() {
     let cases = [
         (
             "{% if flag %}{% for a, in items %}{{ a }}{% endfor %}",
-            "invalid template (TemplateSyntaxError: expected token 'in', got 'items')",
+            LOOP_SEPARATOR_ERROR,
         ),
         (
             "{% if flag %}{% for a, b, in [[0, 1]] %}{{ a }}{% endfor %}",

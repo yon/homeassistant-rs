@@ -48,6 +48,27 @@ fn a_valid_grouped_test_keeps_its_source_and_path_in_the_then_branch() {
 }
 
 #[test]
+fn a_missing_loop_target_reports_the_original_nested_template_field() {
+    let draft = branch("{% for in items %}x{% endfor %}");
+    let input = DraftInput::from_json(&draft.to_string()).unwrap();
+    let error = normalize_script(&input).expect_err("nested loop without a target was checked");
+    assert_eq!(
+        error,
+        ConfigError::Invalid(vec![Issue {
+            path: vec![
+                PathPart::Index(0),
+                PathPart::Key("then".into()),
+                PathPart::Index(0),
+                PathPart::Key("value_template".into()),
+            ],
+            message: "invalid template (TemplateSyntaxError: expected token 'in', got 'items')"
+                .into(),
+            code: None,
+        }])
+    );
+}
+
+#[test]
 fn a_missing_capture_target_reports_the_original_nested_template_field() {
     let draft = json!([{
         "if": {"condition": "state", "entity_id": "light.room", "state": "on"},

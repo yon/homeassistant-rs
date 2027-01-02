@@ -26,7 +26,7 @@ pub(super) fn parse_error(
     source: &str,
     error: &Error,
     tokens: &[LexToken<'_>],
-    check_grammar: impl Fn(&ast::Stmt<'_>) -> Result<(), DraftValidationError>,
+    check_grammar: impl Fn(Parsed<'_>, &str) -> Result<(), DraftValidationError>,
 ) -> DraftValidationError {
     if error.kind() == ErrorKind::SyntaxError {
         // MiniJinja rejects these lists before it can return a call AST.
@@ -185,13 +185,12 @@ impl fmt::Display for Incomplete {
 
 fn incomplete(
     source: &str,
-    check_grammar: impl Fn(&ast::Stmt<'_>) -> Result<(), DraftValidationError>,
+    check_grammar: impl Fn(Parsed<'_>, &str) -> Result<(), DraftValidationError>,
 ) -> Option<DraftValidationError> {
     let mut tokens = tokenize(source, false, Default::default(), Default::default());
     let mut blocks: Vec<Frame> = Vec::new();
     let mut print = false;
-    let mut tail = None;
-    let mut missing = None;
+    let mut tail: Option<PrintHole> = None;
     while let Some(token) = tokens.next() {
         let (token, span) = token.ok()?;
         match token {
@@ -215,7 +214,18 @@ fn incomplete(
             }
             Token::VariableEnd => {
                 if let Some(hole) = tail.take() {
-                    missing.get_or_insert((span.start_offset as usize, hole));
+                    // Complete only the prefix through this error. Repairing
+                    // in place would move later spans and could report a
+                    // later construct before the hole.
+                    let prefix = source.get(..span.start_offset as usize)?;
+                    return recover(
+                        prefix,
+                        hole.replacement(),
+                        true,
+                        &blocks,
+                        Incomplete::PrintHole(hole),
+                        check_grammar,
+                    );
                 }
                 print = false;
             }
@@ -230,26 +240,10 @@ fn incomplete(
             }
         }
     }
-    if let Some((at, hole)) = missing {
-        // Supplying the indicated grammar item must repair the parse.
-        if let (Some(left), Some(right)) = (source.get(..at), source.get(at..)) {
-            let repaired = format!("{left}{}{right}", hole.replacement());
-            // Inserting a token changes later offsets. Only suffix recovery
-            // can reuse the original source spans in the grammar walk.
-            if let Some(issue) = recover(
-                repaired,
-                print,
-                &blocks,
-                Incomplete::PrintHole(hole),
-                |_| Ok(()),
-            ) {
-                return Some(issue);
-            }
-        }
-    }
     if print && matches!(tail, Some(PrintHole::Operand)) {
         if let Some(issue) = recover(
-            format!("{source} 0"),
+            source,
+            " 0",
             true,
             &blocks,
             Incomplete::OperandAtEof,
@@ -268,7 +262,7 @@ fn incomplete(
         }
     };
 
-    recover(source.to_owned(), print, &blocks, issue, check_grammar)
+    recover(source, "", print, &blocks, issue, check_grammar)
 }
 
 fn print_tail(previous: Option<PrintHole>, token: Token<'_>) -> Option<PrintHole> {
@@ -302,19 +296,21 @@ fn takes_operand(token: &Token<'_>) -> bool {
 }
 
 fn recover(
-    mut completed: String,
+    prefix: &str,
+    replacement: &str,
     print: bool,
     blocks: &[Frame],
     issue: Incomplete,
-    check_grammar: impl FnOnce(&ast::Stmt<'_>) -> Result<(), DraftValidationError>,
+    check_grammar: impl FnOnce(Parsed<'_>, &str) -> Result<(), DraftValidationError>,
 ) -> Option<DraftValidationError> {
+    let mut completed = format!("{prefix}{replacement}");
     if print {
         completed.push_str(" }}");
     }
     for frame in blocks.iter().rev() {
         write!(completed, "{{% {} %}}", frame.close).ok()?;
     }
-    let tree = machinery::parse(
+    let parsed = parse(
         &completed,
         "<string>",
         Default::default(),
@@ -324,7 +320,7 @@ fn recover(
     // Repairing MiniJinja's parse is necessary but does not prove stock would
     // reach EOF. An earlier error in the original grammar takes precedence.
     Some(
-        check_grammar(&tree)
+        check_grammar(parsed, prefix)
             .err()
             .unwrap_or_else(|| DraftValidationError::Invalid(issue.to_string())),
     )

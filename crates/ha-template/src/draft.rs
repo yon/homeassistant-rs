@@ -52,6 +52,7 @@ pub(crate) fn validate_draft(
     let walk = Walk {
         frame: Frame::CallSyntax,
         constants: &constants,
+        grammar_source: source,
         loop_body: false,
     };
     let parsed = match syntax::parse(source, "<string>", Default::default(), Default::default()) {
@@ -64,9 +65,20 @@ pub(crate) fn validate_draft(
                     issue
                 }
                 Some(_) => competing_syntax(),
-                None => syntax::parse_error(source, &error, &tokens, |tree| {
-                    number::check(source, &tokens)?;
-                    walk.statement(tree)
+                None => syntax::parse_error(source, &error, &tokens, |parsed, original| {
+                    let count = if original.len() == source.len() {
+                        tokens.len()
+                    } else {
+                        tokens.partition_point(|token| {
+                            matches!(token, Ok((_, span)) if (span.start_offset as usize) < original.len())
+                        })
+                    };
+                    number::check(original, &tokens[..count])?;
+                    Walk {
+                        grammar_source: parsed.source,
+                        ..walk
+                    }
+                    .statement(&parsed.tree)
                 }),
             })
         }
@@ -114,6 +126,7 @@ enum Frame {
 struct Walk<'a> {
     frame: Frame,
     constants: &'a constant::Constants<'a>,
+    grammar_source: &'a str,
     loop_body: bool,
 }
 
@@ -190,7 +203,7 @@ impl Walk<'_> {
             }
             Stmt::ForLoop(node) => {
                 if matches!(self.frame, Frame::CallSyntax) {
-                    source_grammar::loop_target(self.constants.source, &node.target)?;
+                    source_grammar::loop_target(self.grammar_source, node.span(), &node.target)?;
                 }
                 self.expression(&node.iter)?;
                 // Loops create fresh compiler frames even inside an if.
@@ -217,11 +230,7 @@ impl Walk<'_> {
             }
             Stmt::SetBlock(node) => {
                 if matches!(self.frame, Frame::CallSyntax) {
-                    source_grammar::capture_target(
-                        self.constants.source,
-                        node.span(),
-                        &node.target,
-                    )?;
+                    source_grammar::capture_target(self.grammar_source, node.span(), &node.target)?;
                 } else {
                     assignment_target(&node.target, self.constants.source, node.span(), false)?;
                 }
@@ -314,7 +323,7 @@ impl Walk<'_> {
                 self.reference(Namespace::Test, node.name)?;
                 self.expression(&node.expr)?;
                 if matches!(self.frame, Frame::CallSyntax) {
-                    source_grammar::test_tail(self.constants.source, node)?;
+                    source_grammar::test_tail(self.grammar_source, node)?;
                 }
                 self.arguments(&node.args, None, || {
                     self.filter_is_emitted(Some(&node.expr), &node.args)
