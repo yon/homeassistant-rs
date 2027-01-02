@@ -4,7 +4,7 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pin from '../../manifest.json';
 import { sha256 } from './evidence';
-import { type Suite, suiteInfo } from './suites';
+import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
 const upstream = 'https://github.com/home-assistant/core.git';
 const lockPath = join(import.meta.dir, '../../requirements.lock');
@@ -26,7 +26,7 @@ export function prepareUpstream(scratch: string) {
 }
 
 export function captureStock(scratch: string, repo: string, runId: string, suite: Suite) {
-  const { target, testDigest } = suiteInfo(suite);
+  const { target, testDigest } = suiteInfo(selectExecutableSuite(suite));
   // Never install dependencies into a caller's checkout. Materialize only the
   // independently pinned upstream commit in a new stock-only directory.
   const source = join(scratch, 'stock');
