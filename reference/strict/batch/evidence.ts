@@ -326,10 +326,14 @@ function verifyMembershipFault(clean: readonly Trace[], mutant: readonly Trace[]
     'Membership fault must preserve the complete ordered clean prefix');
 }
 
+export function checkDistinctRunIds(...runs: readonly Pick<StrictRun, 'runId'>[]) {
+  assert(new Set(runs.map(({ runId }) => runId)).size === runs.length, 'Reused run id');
+}
+
 export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvidence): BatchVerdict {
   const suite = approvedSuite(approved);
   assert.match(approved.revision, commitId, 'Missing committed candidate revision');
-  assert(new Set([stock.runId, clean.runId, fault.runId]).size === 3, 'Reused run id');
+  checkDistinctRunIds(stock, clean, fault);
   assert.notEqual(clean.rustInstance, fault.rustInstance, 'Reused Rust process');
   assert.equal(clean.pythonImage, fault.pythonImage, 'Changed pytest image in fault run');
   assert.notEqual(clean.rustImage, fault.rustImage, 'Reused clean image as mutant image');
@@ -378,6 +382,6 @@ export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvid
 export function verifyCleanBatch(approved: BatchEvidence['approved'], stock: BatchEvidence['stock'], run: StrictRun) {
   const suite = approvedSuite(approved);
   assert.match(approved.revision, commitId, 'Missing committed candidate revision');
-  assert.notEqual(stock.runId, run.runId, 'Reused run id');
+  checkDistinctRunIds(stock, run);
   compareStock(suite, approved, stockCalls(suite, approved, stock), strictCalls(suite, approved, run, false).traces);
 }
