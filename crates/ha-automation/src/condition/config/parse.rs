@@ -1,0 +1,524 @@
+use super::model::{Checked, CheckedState, Enabled, Kind, Logic, MatchMode, Options};
+use super::scalar::{self, display, template as checked_template, BooleanOrTemplate};
+use super::{ConfigError, Issue, IssueCode, PathPart};
+use crate::trigger::{option_duration_serde, StateMatch};
+use ha_core::draft_input::{DraftInput, DraftKind, DraftObject};
+use ha_core::entity_config::entity_ids_or_uuids;
+use ha_template::DraftValidationError;
+use serde_json::Value;
+
+const CONDITION: &str = "condition";
+const CONDITIONS: &str = "conditions";
+const OPTIONS: [&str; 3] = ["alias", "enabled", "note"];
+
+pub(super) struct Parser {
+    pub(super) errors: Vec<Diagnostic>,
+    pub(super) unsupported: Option<ConfigError>,
+}
+
+pub(super) enum Diagnostic {
+    Schema(Issue),
+    Compiler(Issue),
+}
+
+enum TemplateAlternative {
+    Checked(Checked),
+    Recoverable,
+    Incomplete(Parser),
+    CompilerFailure(Parser),
+}
+
+impl Diagnostic {
+    fn is_compiler(&self) -> bool {
+        matches!(self, Self::Compiler(_))
+    }
+}
+
+impl From<Diagnostic> for Issue {
+    fn from(diagnostic: Diagnostic) -> Self {
+        match diagnostic {
+            Diagnostic::Schema(issue) | Diagnostic::Compiler(issue) => issue,
+        }
+    }
+}
+
+fn key(path: &[PathPart], name: &str) -> Vec<PathPart> {
+    let mut path = path.to_vec();
+    path.push(PathPart::Key(name.into()));
+    path
+}
+
+impl Parser {
+    pub(super) fn new() -> Self {
+        Self {
+            errors: Vec::new(),
+            unsupported: None,
+        }
+    }
+
+    fn issue(&mut self, path: &[PathPart], message: impl Into<String>, code: Option<IssueCode>) {
+        self.errors.push(Diagnostic::Schema(Issue {
+            path: path.to_vec(),
+            message: message.into(),
+            code,
+        }));
+    }
+
+    fn unsupported(&mut self, path: &[PathPart], feature: impl Into<String>) {
+        if self.unsupported.is_none() {
+            self.unsupported = Some(ConfigError::Unsupported {
+                path: path.to_vec(),
+                feature: feature.into(),
+            });
+        }
+    }
+
+    fn absorb(&mut self, other: Self) {
+        self.errors.extend(other.errors);
+        self.unsupported = self.unsupported.take().or(other.unsupported);
+    }
+
+    // Walk the mapping once in source order. Each field, even a nested list,
+    // contributes its issues at that point; missing fields come last.
+    fn fields(
+        &mut self,
+        map: &DraftObject,
+        path: &[PathPart],
+        allowed: &[&str],
+        required: &[&str],
+        mut visit: impl FnMut(&mut Self, &str, &DraftInput, &[PathPart]),
+    ) -> Options {
+        let mut options = Options::default();
+        for (name, value) in map.iter() {
+            let at = key(path, name);
+            if self.option(&mut options, name, value, &at) {
+                continue;
+            }
+            if allowed.contains(&name.as_str()) {
+                visit(self, name, value, &at);
+            } else if name != "note" || !value.is_string() {
+                self.errors.push(Diagnostic::Schema(Issue::extra_key(
+                    path,
+                    name,
+                    allowed.iter().chain(&OPTIONS).copied(),
+                )));
+            }
+        }
+        for &name in required.iter().filter(|&&name| !map.contains_key(name)) {
+            self.issue(
+                &key(path, name),
+                "required key not provided",
+                Some(IssueCode::Required),
+            );
+        }
+        options
+    }
+
+    fn unexpected(&mut self, path: &[PathPart], value: &DraftInput) {
+        let text = value
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| display(value));
+        self.issue(path,format!("Unexpected value for condition: '{text}'. Expected a condition, a list of conditions or a valid template"),None);
+    }
+
+    fn template(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<String> {
+        self.scalar_result(checked_template(value), path)
+    }
+
+    fn scalar_result<T>(
+        &mut self,
+        result: Result<T, DraftValidationError>,
+        path: &[PathPart],
+    ) -> Option<T> {
+        match result {
+            Ok(source) => Some(source),
+            Err(DraftValidationError::Invalid(message)) => {
+                self.issue(path, message, None);
+                None
+            }
+            Err(DraftValidationError::Compiler(message)) => {
+                self.errors.push(Diagnostic::Compiler(Issue {
+                    path: path.to_vec(),
+                    message,
+                    code: None,
+                }));
+                None
+            }
+            Err(DraftValidationError::Unsupported(feature)) => {
+                self.unsupported(path, feature);
+                None
+            }
+        }
+    }
+
+    fn option(
+        &mut self,
+        options: &mut Options,
+        name: &str,
+        value: &DraftInput,
+        path: &[PathPart],
+    ) -> bool {
+        match name {
+            "alias" => options.alias = self.alias(value, path),
+            "enabled" => options.enabled = self.enabled(value, path),
+            _ => return false,
+        }
+        true
+    }
+
+    fn alias(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<String> {
+        match scalar::string(value) {
+            Ok(alias) => Some(alias),
+            Err(message) => {
+                self.issue(path, message, None);
+                None
+            }
+        }
+    }
+
+    fn enabled(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<Enabled> {
+        self.scalar_result(scalar::boolean_or_template(value), path)
+            .map(|checked| match checked {
+                BooleanOrTemplate::Literal(value) => Enabled::Literal(value),
+                BooleanOrTemplate::Template(source) => Enabled::Template(source),
+            })
+    }
+
+    pub(super) fn list(&mut self, input: &DraftInput, path: &[PathPart]) -> Vec<Checked> {
+        match input.kind() {
+            DraftKind::Array(items) => items
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, item)| {
+                    let mut at = path.to_vec();
+                    at.push(PathPart::Index(idx));
+                    self.single(item, &at, false)
+                })
+                .collect(),
+            DraftKind::Null => Vec::new(),
+            _ => self.single(input, path, false).into_iter().collect(),
+        }
+    }
+
+    pub(super) fn single(
+        &mut self,
+        input: &DraftInput,
+        path: &[PathPart],
+        action: bool,
+    ) -> Option<Checked> {
+        let Some(map) = input.as_object() else {
+            if !action && input.as_str().is_some_and(dynamic) {
+                let result = checked_template(input);
+                if !matches!(result, Err(DraftValidationError::Invalid(_))) {
+                    return self.scalar_result(result, path).map(Checked::bare_template);
+                }
+            }
+            self.issue(path, "Expected a dictionary", None);
+            return None;
+        };
+        let selector = map.get(CONDITION).unwrap_or(&DraftInput::NULL);
+        let explicit = selector.as_str();
+        let logical = if map.contains_key(CONDITIONS)
+            || map.contains_key(CONDITION) && !selector.is_array()
+        {
+            explicit.and_then(logic).map(|op| (op, CONDITIONS, true))
+        } else if selector.is_array() {
+            Some((Logic::And, CONDITION, false))
+        } else {
+            Logic::KEYS
+                .into_iter()
+                .find(|(name, _)| map.contains_key(name))
+                .map(|(name, op)| (op, name, false))
+        };
+        if let Some((op, child_key, explicit)) = logical {
+            let allowed = if explicit {
+                &[CONDITION, CONDITIONS][..]
+            } else {
+                std::slice::from_ref(&child_key)
+            };
+            let mut children = None;
+            let options = self.fields(
+                map,
+                path,
+                allowed,
+                &[child_key],
+                |parser, name, value, at| {
+                    if name == child_key {
+                        children = Some(parser.list(value, at));
+                    }
+                },
+            );
+            return Some(Checked::logical(op, children?, options, map, explicit));
+        }
+        match explicit {
+            Some("state") => {
+                let mut local = Self::new();
+                let checked = local.state(map, path);
+                self.absorb(local);
+                checked
+            }
+            Some("template") => self.template_condition(map, path, "value_template"),
+            Some(
+                name @ ("device" | "numeric_state" | "time" | "sun" | "zone" | "trigger" | "never"),
+            ) => {
+                self.options(map, path);
+                self.unsupported(path, format!("{name} condition outside draft validation"));
+                None
+            }
+            Some(name) => {
+                if action && dynamic(name) {
+                    match Self::template_alternative(map, path) {
+                        TemplateAlternative::Checked(template) => return Some(template),
+                        TemplateAlternative::Recoverable => {}
+                        TemplateAlternative::Incomplete(local)
+                        | TemplateAlternative::CompilerFailure(local) => {
+                            self.absorb(local);
+                            return None;
+                        }
+                    }
+                }
+                self.custom(map, selector, path)
+            }
+            None => {
+                self.unexpected(path, selector);
+                None
+            }
+        }
+    }
+
+    fn template_alternative(map: &DraftObject, path: &[PathPart]) -> TemplateAlternative {
+        let mut local = Self::new();
+        let checked = local.template_condition(map, path, CONDITION);
+        if local.errors.iter().any(Diagnostic::is_compiler) {
+            return TemplateAlternative::CompilerFailure(local);
+        }
+        if local.unsupported.is_some() {
+            return TemplateAlternative::Incomplete(local);
+        }
+        // Only a complete schema rejection permits the custom alternative.
+        if !local.errors.is_empty() {
+            return TemplateAlternative::Recoverable;
+        }
+        if let Some(checked) = checked {
+            return TemplateAlternative::Checked(checked);
+        }
+        local.unsupported(&key(path, CONDITION), "condition parser produced no form");
+        TemplateAlternative::Incomplete(local)
+    }
+
+    fn template_condition(
+        &mut self,
+        map: &DraftObject,
+        path: &[PathPart],
+        source_key: &str,
+    ) -> Option<Checked> {
+        let mut source = None;
+        let options = self.fields(
+            map,
+            path,
+            &[CONDITION, source_key],
+            &[source_key],
+            |parser, name, value, at| {
+                if name == source_key {
+                    source = parser.template(value, at);
+                }
+            },
+        );
+        Some(Checked::template(source?, options, map, source_key))
+    }
+
+    fn options(&mut self, map: &DraftObject, path: &[PathPart]) -> Options {
+        let mut options = Options::default();
+        for (key_name, value) in map.iter() {
+            self.option(&mut options, key_name, value, &key(path, key_name));
+        }
+        options
+    }
+
+    fn custom(
+        &mut self,
+        map: &DraftObject,
+        selector: &DraftInput,
+        path: &[PathPart],
+    ) -> Option<Checked> {
+        let checkpoint = self.errors.len();
+        let options = self.options(map, path);
+        let option_errors = &self.errors[checkpoint..];
+        if !option_errors.is_empty() {
+            if !option_errors.iter().any(Diagnostic::is_compiler) {
+                self.errors.truncate(checkpoint);
+                self.unexpected(path, selector);
+            }
+            return None;
+        }
+        Some(Checked {
+            kind: Kind::Custom(map.clone()),
+            options,
+        })
+    }
+
+    fn state(&mut self, map: &DraftObject, path: &[PathPart]) -> Option<Checked> {
+        let has_attribute = map.contains_key("attribute");
+        let mut ids = None;
+        let mut state = None;
+        let mut mode = MatchMode::All;
+        let mut attribute = None;
+        let options = self.fields(
+            map,
+            path,
+            &[CONDITION, "entity_id", "state", "match", "attribute", "for"],
+            &["entity_id", "state"],
+            |parser, name, value, at| match name {
+                "entity_id" => {
+                    ids = entity_ids_or_uuids(value)
+                        .map_err(|error| parser.issue(at, error.to_string(), None))
+                        .ok()
+                }
+                "state" if has_attribute => state = text_state(value),
+                "state" => state = parser.state_match(value, at),
+                "match" => match value.as_str() {
+                    Some(value) if value.eq_ignore_ascii_case("all") => mode = MatchMode::All,
+                    Some(value) if value.eq_ignore_ascii_case("any") => mode = MatchMode::Any,
+                    _ => parser.issue(at, "expected 'all' or 'any'", Some(IssueCode::NoMatch)),
+                },
+                "attribute" => match value.as_str() {
+                    Some(value) => attribute = Some(value.to_owned()),
+                    None => parser.issue(at, "expected str", Some(IssueCode::Type)),
+                },
+                "for" => parser.state_period(value, at),
+                _ => {}
+            },
+        );
+        if !self.errors.is_empty() || self.unsupported.is_some() {
+            return None;
+        }
+        if map.contains_key("for") {
+            if has_attribute {
+                self.issue(path, "Cannot use 'for' with an attribute", None);
+            } else if state.as_ref().is_some_and(has_helper_reference) {
+                self.issue(
+                    path,
+                    "Cannot use 'for' with a state referencing an entity",
+                    None,
+                );
+            } else {
+                self.unsupported(&key(path, "for"), "state duration projection");
+            }
+            return None;
+        }
+        // Stock accepts arbitrary attribute states. That does not mean the
+        // current draft model can project them.
+        let state = state.or_else(|| {
+            self.unsupported(&key(path, "state"), "non-string attribute match");
+            None
+        })?;
+        Some(Checked {
+            kind: Kind::State(CheckedState {
+                entity_ids: ids?,
+                state,
+                attribute,
+                mode,
+            }),
+            options,
+        })
+    }
+
+    fn state_period(&mut self, value: &DraftInput, path: &[PathPart]) {
+        // Only classify the safe overlap with the existing literal parser until
+        // the shared configuration-period validator can be used here. The
+        // trigger parser's two-field units differ, so never use its result.
+        let bounded_seconds = |seconds: f64| (0.0..=f64::from(u32::MAX)).contains(&seconds);
+        if matches!(value.kind(), DraftKind::Number(number) if number.as_f64().is_some_and(bounded_seconds))
+        {
+            return;
+        }
+        if let Some(text) = value.as_str().filter(|text| text.is_ascii()) {
+            if text.trim().parse::<f64>().is_ok_and(bounded_seconds)
+                || (text.len() <= 12
+                    && text
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b':')
+                    && option_duration_serde::deserialize(&Value::String(text.into())).is_ok())
+            {
+                return;
+            }
+            if !dynamic(text)
+                && !text.contains(':')
+                && text.replace('_', "").trim().parse::<f64>().is_err()
+            {
+                let offset = text.strip_prefix(['-', '+']).unwrap_or(text);
+                self.issue(
+                    path,
+                    format!("offset {offset} should be format 'HH:MM', 'HH:MM:SS' or 'HH:MM:SS.F'"),
+                    None,
+                );
+                return;
+            }
+        }
+        self.unsupported(path, "state duration validation");
+    }
+
+    fn state_match(&mut self, value: &DraftInput, path: &[PathPart]) -> Option<StateMatch> {
+        if let Some(state) = text_state(value) {
+            return Some(state);
+        }
+        if let Some(items) = value.as_array() {
+            for (index, _) in items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| !item.is_string())
+            {
+                let mut at = path.to_vec();
+                at.push(PathPart::Index(index));
+                self.issue(&at, "expected str", Some(IssueCode::Type));
+            }
+        } else {
+            self.issue(path, "expected str", Some(IssueCode::Type));
+        }
+        None
+    }
+}
+
+fn has_helper_reference(state: &StateMatch) -> bool {
+    fn is_helper_reference(text: &str) -> bool {
+        // Stock's end anchor also matches before one final newline.
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        let Some((domain, object)) = text.split_once('.') else {
+            return false;
+        };
+        matches!(
+            domain,
+            "input_select" | "input_text" | "input_number" | "input_boolean" | "input_datetime"
+        ) && ha_core::entity_config::is_config_id_segment(object)
+    }
+
+    match state {
+        StateMatch::Single(value) => is_helper_reference(value),
+        StateMatch::List(values) => values.iter().any(|value| is_helper_reference(value)),
+    }
+}
+
+fn text_state(value: &DraftInput) -> Option<StateMatch> {
+    match value.kind() {
+        DraftKind::Array(items) => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .map(StateMatch::List),
+        DraftKind::String(state) => Some(StateMatch::Single(state.into())),
+        _ => None,
+    }
+}
+
+fn logic(name: &str) -> Option<Logic> {
+    Logic::KEYS
+        .into_iter()
+        .find_map(|(key, op)| (key == name).then_some(op))
+}
+
+pub(super) fn dynamic(value: &str) -> bool {
+    ["{{", "{%", "{#"]
+        .iter()
+        .any(|delimiter| value.contains(delimiter))
+}

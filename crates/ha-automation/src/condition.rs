@@ -10,6 +10,8 @@ use thiserror::Error;
 
 use crate::trigger::{EntityIdSpec, NumericValue, StateMatch};
 
+pub mod config;
+
 /// Condition errors
 #[derive(Debug, Error)]
 pub enum ConditionError {
