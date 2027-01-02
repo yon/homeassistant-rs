@@ -17,6 +17,10 @@ pub enum TemplateError {
     #[error("failed to render template: {message}")]
     RenderError { message: String },
 
+    /// The rendered value has no representation in scoped parsed mode.
+    #[error("unsupported parsed template result")]
+    UnsupportedParsedResult,
+
     /// Invalid template syntax
     #[error("invalid template syntax: {message}")]
     SyntaxError { message: String },
