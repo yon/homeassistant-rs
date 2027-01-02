@@ -6,7 +6,7 @@ import { isDeepStrictEqual, parseArgs } from 'node:util';
 import pin from '../../manifest.json';
 import { canonical, enrolled, membershipTuple, verifyCohortInventory } from './cohort';
 import { type Control, launchContainers } from './container';
-import { type BatchEvidence, type Trace, checkSharedFault, checkStock, faultCallInventory, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
+import { type BatchEvidence, type BatchVerdict, type StrictRun, type Trace, checkDistinctRunIds, checkSharedFault, checkStock, faultCallInventory, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
 import { finiteFloat, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
 import { type Mutation, buildPytest, buildRust, committedHead, committedTree } from './images';
 import { checkBatchMessage, checkUnitMessage, finite, object, readBatchMessage, result, uuid } from './protocol';
@@ -26,6 +26,14 @@ type Manifest = Pick<BatchEvidence['approved'], 'tolerance' | 'cohort' | 'catalo
   stockContentSha256: string;
   faults: readonly Fault[];
 };
+
+type CompletedBatchRuns = Readonly<{
+  stock: BatchEvidence['stock'] & { observationSha256: string };
+  clean: StrictRun;
+  caughtCore: StrictRun;
+  caughtBinding: StrictRun | undefined;
+  faults: readonly Readonly<{ run: StrictRun; fault: BatchEvidence['approved']['fault']; verdict: BatchVerdict }>[];
+}>;
 
 export function stockContentSha256(observations: string, runId: string, cohort?: ReadonlyArray<{ nodeId: string; credit: string }>) {
   uuid(runId);
@@ -181,6 +189,15 @@ export async function publishBatch(output: string, verify: () => Promise<unknown
   }
 }
 
+export function publishCompletedBatch(output: string, complete: () => Promise<CompletedBatchRuns>) {
+  return publishBatch(output, async () => {
+    const batch = await complete();
+    checkDistinctRunIds(batch.stock, batch.clean, batch.caughtCore,
+      ...(batch.caughtBinding ? [batch.caughtBinding] : []), ...batch.faults.map(({ run }) => run));
+    return batch;
+  });
+}
+
 async function run({ candidate, stockTrace, upstream, suite }: { candidate: string; stockTrace?: string; upstream?: string; suite: Suite }) {
   const info = suiteInfo(suite);
   const { target, testDigest } = info;
@@ -278,6 +295,6 @@ if (import.meta.main) {
   const suite = selectExecutableSuite(values.suite ?? 'units');
   const output = resolve(values.output ?? 'strict-batch-result.json');
   assert(![candidate, stockTrace, upstream].some(input => input && resolve(input) === output), 'Batch output must be separate from inputs');
-  await publishBatch(output, () => run({ candidate, stockTrace, upstream, suite }));
+  await publishCompletedBatch(output, () => run({ candidate, stockTrace, upstream, suite }));
   console.log(`Verified isolated ${suite} batch: ${output}`);
 }

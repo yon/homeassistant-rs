@@ -1,10 +1,14 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   type BatchEvidence, type Call, type Case, type End, type Exchange, type Invocation, type Observation,
-  type Phase, type PhaseReport, type Reply, type Result, type Trace, checkSharedFault, verifyBatchEvidence, verifyCleanBatch,
+  type Phase, type PhaseReport, type Reply, type Result, type StrictRun, type Trace, checkSharedFault, verifyBatchEvidence, verifyCleanBatch,
 } from './evidence';
 import { readUnitMessage } from './protocol';
+import { publishCompletedBatch } from './run';
 import type { Suite } from './suites';
 
 const file = 'tests/util/test_unit_conversion.py';
@@ -335,6 +339,56 @@ test('a clean receipt cannot use the stock run identity even if all its records 
   const replay = { ...clean, ...wire(stock.runId, numeric(55.5555555)), runId: stock.runId };
   expect(() => verifyCleanBatch(approved, stock, replay)).toThrow(/reused run id/i);
 });
+
+type ReusedRun = 'caught Core' | 'caught binding' | 'second fault';
+
+function completedRuns(reuse?: ReusedRun) {
+  const { approved, stock, clean, fault } = fixture();
+  function rerun(id: string, rustInstance: string): StrictRun {
+    return { ...clean, ...wire(id, numeric(55.5555555)), runId: id, rustInstance, exitCode: 1 };
+  }
+  const caughtCore = rerun(reuse === 'caught Core' ? clean.runId : runId('6'), runId('7'));
+  Object.assign(end(caughtCore.observations), { status: 1, imports: ['homeassistant.core'] });
+  // Extend the unit fixture with the optional control used by other suites.
+  const caughtBinding = rerun(reuse === 'caught binding' ? caughtCore.runId : runId('8'), runId('9'));
+  Object.assign(end(caughtBinding.observations), { status: 1, errors: ['unsupported binding input'] });
+  const second = { ...rerun(reuse === 'second fault' ? fault.runId : runId('a'), runId('b')), rustImage: image('4') };
+  const secondTarget = { nodeId: exactNode, seq: 1, changed: numeric(3), failure: { ...failure, line: 1295 } };
+  setResult(second, exactNode, secondTarget.changed);
+  Object.assign(phase(second.observations, exactNode, 'call'), { outcome: 'failed', failure: secondTarget.failure });
+  end(second.observations).status = 1;
+  for (const run of [clean, caughtCore, caughtBinding, fault, second]) run.observationJsonl = jsonl(run.observations);
+  // Each fault is valid against the reviewed stock run and clean run on its own.
+  const faults = ([[approved.fault, fault], [secondTarget, second]] as const).map(([target, run]) => ({
+    fault: target, run, verdict: verifyBatchEvidence({ approved: { ...approved, fault: target }, stock, clean, fault: run }),
+  }));
+  return { stock: { ...stock, observationSha256: approved.stockObservationSha256 }, clean, caughtCore, caughtBinding, faults };
+}
+
+async function saveCompletedRuns(reuse?: ReusedRun) {
+  const scratch = mkdtempSync(join(tmpdir(), 'ha-run-identity-'));
+  const output = join(scratch, 'receipt.json');
+  try {
+    const runs = completedRuns(reuse);
+    const [result] = await Promise.allSettled([publishCompletedBatch(output, async () => runs)]);
+    return { status: result.status, wroteReceipt: existsSync(output),
+      error: result.status === 'rejected' ? String(result.reason) : undefined };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+test('the runner writes a completed receipt when every run identity is fresh', async () => {
+  expect(await saveCompletedRuns()).toMatchObject({ status: 'fulfilled', wroteReceipt: true });
+});
+
+for (const reuse of ['caught Core', 'caught binding', 'second fault'] as const) {
+  test(`the runner writes no receipt when the ${reuse} run reuses an earlier identity`, async () => {
+    expect(await saveCompletedRuns(reuse)).toMatchObject({
+      status: 'rejected', wroteReceipt: false, error: expect.stringMatching(/reused run id/i),
+    });
+  });
+}
 
 for (const [suite, reason] of [
   ['conditions', 'Batch suite conditions is registered but not yet enabled'],
