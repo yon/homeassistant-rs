@@ -3,7 +3,6 @@
 //! Main entry point for the Home Assistant Rust implementation.
 
 mod automation_engine;
-#[cfg(feature = "python")]
 mod light_control;
 mod services;
 
@@ -31,6 +30,8 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn, Level};
 use tracing_subscriber::FmtSubscriber;
+
+use light_control::{LightCommand, LightDispatcher};
 
 #[cfg(feature = "python")]
 use ha_py_bridge::py_bridge::{load_allowlist_from_config, ConfigFlowManager, PyBridge};
@@ -143,28 +144,37 @@ impl HomeAssistant {
 
     /// Register core services
     fn register_core_services(&self) {
-        use services::{register_state_service, register_stub_service, register_toggle_service};
+        self.register_core_services_with_light_dispatch(LightDispatcher::default());
+    }
 
-        // State-modifying services
-        register_state_service(
-            &self.services,
-            &self.states,
-            "homeassistant",
-            "turn_on",
-            STATE_ON,
-            None,
-            false,
-        );
-        register_state_service(
-            &self.services,
-            &self.states,
-            "homeassistant",
-            "turn_off",
-            STATE_OFF,
-            None,
-            false,
-        );
-        register_toggle_service(&self.services, &self.states, "homeassistant", None);
+    fn register_core_services_with_light_dispatch(&self, dispatcher: LightDispatcher) {
+        use services::{
+            register_state_service, register_stub_service, register_toggle_service, PowerTarget,
+        };
+
+        for command in LightCommand::ALL {
+            let target = PowerTarget::Generic {
+                command,
+                dispatcher: dispatcher.clone(),
+            };
+            let state = match command {
+                LightCommand::Toggle => {
+                    register_toggle_service(&self.services, &self.states, "homeassistant", target);
+                    continue;
+                }
+                LightCommand::TurnOff => STATE_OFF,
+                LightCommand::TurnOn => STATE_ON,
+            };
+            register_state_service(
+                &self.services,
+                &self.states,
+                "homeassistant",
+                command.service(),
+                state,
+                target,
+                false,
+            );
+        }
 
         // Stub services (alphabetized by service name)
         register_stub_service(&self.services, "homeassistant", "check_config", None, None);
@@ -315,15 +325,18 @@ impl HomeAssistant {
 
     /// Register script domain services
     fn register_script_services(&self) {
-        use services::{register_state_service, register_stub_service, register_toggle_service};
+        use services::{
+            register_state_service, register_stub_service, register_toggle_service, PowerTarget,
+        };
 
+        let target = PowerTarget::Domain("script");
         register_state_service(
             &self.services,
             &self.states,
             "script",
             "turn_on",
             STATE_ON,
-            Some("script"),
+            target.clone(),
             true,
         );
         register_state_service(
@@ -332,10 +345,10 @@ impl HomeAssistant {
             "script",
             "turn_off",
             STATE_OFF,
-            Some("script"),
+            target.clone(),
             true,
         );
-        register_toggle_service(&self.services, &self.states, "script", Some("script"));
+        register_toggle_service(&self.services, &self.states, "script", target);
         register_stub_service(
             &self.services,
             "script",
@@ -1269,6 +1282,14 @@ fn load_config(config_dir: &Path) -> CoreConfig {
 
 /// Register all domain services (core, automation, script, input helpers).
 fn register_all_services(hass: &HomeAssistant, config_dir: &Path) {
+    #[cfg(feature = "python")]
+    match &hass.python_bridge {
+        Some(bridge) => hass.register_core_services_with_light_dispatch(
+            LightDispatcher::from_python(Some(bridge.async_bridge.clone())),
+        ),
+        None => hass.register_core_services(),
+    }
+    #[cfg(not(feature = "python"))]
     hass.register_core_services();
     hass.register_automation_services();
     hass.register_script_services();
@@ -2506,5 +2527,107 @@ input_boolean:
             ctx_id,
             "State should have the same context as the service call"
         );
+    }
+
+    #[cfg(feature = "python")]
+    async fn assert_generic_light_dispatch_unavailable(service: &str, initial_state: &str) {
+        let temp_dir = TempDir::new().unwrap();
+        let hass = create_test_hass(&temp_dir);
+        hass.register_core_services();
+        hass.registries
+            .entities
+            .get_or_create("test", "light.hall", None, None, None);
+        hass.states.set(
+            "light.hall".parse().unwrap(),
+            initial_state,
+            HashMap::from([("friendly_name".to_string(), json!("Hall light"))]),
+            Context::new(),
+        );
+        register_python_entity_services(
+            &hass.services,
+            &hass.registries,
+            hass.states.clone(),
+            None,
+        );
+
+        with_light_test_api(&hass, temp_dir.path(), async |addr| {
+            let state_path = "/api/states/light.hall";
+            let payload = r#"{"entity_id":"light.hall"}"#;
+            let before = light_api_request(addr, "GET", state_path, "").await;
+            assert_eq!(before.0, 200);
+            assert_eq!(before.1["entity_id"], "light.hall");
+            assert_eq!(before.1["state"], initial_state);
+            assert_eq!(before.1["attributes"]["friendly_name"], "Hall light");
+
+            let direct_path = format!("/api/services/light/{service}");
+            let direct = light_api_request(addr, "POST", &direct_path, payload).await;
+            let message = format!(
+                "Service call failed: service call failed: light.{service} for light.hall: dispatcher unavailable"
+            );
+            assert_eq!(direct, (400, json!({"message": message})));
+            assert_eq!(light_api_request(addr, "GET", state_path, "").await, before);
+
+            let generic_path = format!("/api/services/homeassistant/{service}");
+            let generic = light_api_request(addr, "POST", &generic_path, payload).await;
+            let after = light_api_request(addr, "GET", state_path, "").await;
+            assert_eq!(
+                (generic, after),
+                (direct, before),
+                "homeassistant.{service} must return the direct dispatch failure and preserve the complete light snapshot"
+            );
+        })
+        .await;
+    }
+
+    #[cfg(feature = "python")]
+    #[tokio::test]
+    async fn generic_turn_on_leaves_light_off_when_dispatch_is_unavailable() {
+        assert_generic_light_dispatch_unavailable("turn_on", STATE_OFF).await;
+    }
+
+    #[cfg(feature = "python")]
+    #[tokio::test]
+    async fn generic_turn_off_leaves_light_on_when_dispatch_is_unavailable() {
+        assert_generic_light_dispatch_unavailable("turn_off", STATE_ON).await;
+    }
+
+    #[cfg(feature = "python")]
+    #[tokio::test]
+    async fn generic_toggle_preserves_light_state_when_dispatch_is_unavailable() {
+        assert_generic_light_dispatch_unavailable("toggle", STATE_ON).await;
+    }
+
+    #[cfg(feature = "python")]
+    #[tokio::test]
+    async fn generic_power_services_keep_non_light_state_changes() {
+        let temp_dir = TempDir::new().unwrap();
+        let hass = create_test_hass(&temp_dir);
+        hass.register_core_services();
+
+        with_light_test_api(&hass, temp_dir.path(), async |addr| {
+            let attrs = json!({"friendly_name": "Hall switch"});
+            for (service, initial, expected, expected_attrs) in [
+                ("turn_on", STATE_OFF, STATE_ON, json!({})),
+                ("turn_off", STATE_ON, STATE_OFF, json!({})),
+                ("toggle", STATE_OFF, STATE_ON, attrs.clone()),
+            ] {
+                hass.states.set(
+                    "switch.hall".parse().unwrap(),
+                    initial,
+                    HashMap::from([("friendly_name".to_string(), json!("Hall switch"))]),
+                    Context::new(),
+                );
+                let path = format!("/api/services/homeassistant/{service}");
+                let reply =
+                    light_api_request(addr, "POST", &path, r#"{"entity_id":"switch.hall"}"#).await;
+                assert_eq!(reply, (200, json!([])), "{service}");
+                let (status, state) =
+                    light_api_request(addr, "GET", "/api/states/switch.hall", "").await;
+                assert_eq!(status, 200);
+                assert_eq!(state["state"], expected, "{service}");
+                assert_eq!(state["attributes"], expected_attrs, "{service}");
+            }
+        })
+        .await;
     }
 }

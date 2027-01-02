@@ -8,11 +8,13 @@ use std::sync::Arc;
 
 use ha_automation::AutomationManager;
 use ha_core::{Context, EntityId, ServiceCall, SupportsResponse, STATE_OFF, STATE_ON};
-use ha_service_registry::{ServiceDescription, ServiceRegistry};
+use ha_service_registry::{ServiceDescription, ServiceRegistry, ServiceResult};
 use ha_state_store::StateStore;
 use serde_json::json;
 use tokio::sync::RwLock;
 use tracing::info;
+
+use crate::light_control::{includes_light_target, LightCommand, LightDispatcher};
 
 /// Extract entity_id from service call data, optionally filtering by domain.
 ///
@@ -66,26 +68,60 @@ pub(crate) fn register_stub_service(
     );
 }
 
-/// Register a service that sets an entity to a specific state.
+#[derive(Clone)]
+pub(super) enum PowerTarget {
+    Domain(&'static str),
+    Generic {
+        command: LightCommand,
+        dispatcher: LightDispatcher,
+    },
+}
+
+impl PowerTarget {
+    fn description(&self) -> serde_json::Value {
+        match self {
+            Self::Domain(domain) => json!({"entity": {"domain": domain}}),
+            Self::Generic { .. } => json!({}),
+        }
+    }
+
+    fn apply(self, call: ServiceCall, write_state: impl FnOnce(EntityId)) -> ServiceResult {
+        let domain_filter = match self {
+            Self::Domain(domain) => Some(domain),
+            Self::Generic {
+                command,
+                dispatcher,
+            } => {
+                if call
+                    .service_data
+                    .get("entity_id")
+                    .is_some_and(includes_light_target)
+                {
+                    return dispatcher.execute(command, call);
+                }
+                None
+            }
+        };
+        if let Some(entity_id) = extract_entity_id(&call, domain_filter) {
+            write_state(entity_id);
+        }
+        Ok(None)
+    }
+}
+
+/// Register a service that sets an entity to a specific state or dispatches a light command.
 ///
-/// If `domain_filter` is `Some`, only entities in that domain are affected.
-/// If `preserve_attrs` is true, existing attributes are preserved; otherwise
-/// attributes are cleared to an empty map.
+/// Local state updates preserve existing attributes only when `preserve_attrs` is true.
 pub(crate) fn register_state_service(
     services: &Arc<ServiceRegistry>,
     states: &Arc<StateStore>,
     domain: &str,
     service: &str,
     target_state: &'static str,
-    domain_filter: Option<&str>,
+    target: PowerTarget,
     preserve_attrs: bool,
 ) {
     let states = states.clone();
-    let domain_filter_owned = domain_filter.map(String::from);
-    let target = match &domain_filter_owned {
-        Some(d) => Some(json!({"entity": {"domain": d}})),
-        None => Some(json!({})),
-    };
 
     services.register_with_description(
         ServiceDescription {
@@ -95,13 +131,13 @@ pub(crate) fn register_state_service(
             schema: None,
             service: service.to_string(),
             supports_response: SupportsResponse::None,
-            target,
+            target: Some(target.description()),
         },
         move |call: ServiceCall| {
             let states = states.clone();
-            let domain_filter = domain_filter_owned.clone();
+            let target = target.clone();
             async move {
-                if let Some(entity_id) = extract_entity_id(&call, domain_filter.as_deref()) {
+                target.apply(call, |entity_id| {
                     let attrs = if preserve_attrs {
                         states
                             .get(&entity_id.to_string())
@@ -111,28 +147,20 @@ pub(crate) fn register_state_service(
                         HashMap::new()
                     };
                     states.set(entity_id, target_state, attrs, Context::new());
-                }
-                Ok(None)
+                })
             }
         },
     );
 }
 
-/// Register a toggle service that flips entity state between ON and OFF.
-///
-/// If `domain_filter` is `Some`, only entities in that domain are affected.
+/// Register a toggle service that flips local state or dispatches a light command.
 pub(crate) fn register_toggle_service(
     services: &Arc<ServiceRegistry>,
     states: &Arc<StateStore>,
     domain: &str,
-    domain_filter: Option<&str>,
+    target: PowerTarget,
 ) {
     let states = states.clone();
-    let domain_filter_owned = domain_filter.map(String::from);
-    let target = match &domain_filter_owned {
-        Some(d) => Some(json!({"entity": {"domain": d}})),
-        None => Some(json!({})),
-    };
 
     services.register_with_description(
         ServiceDescription {
@@ -142,13 +170,13 @@ pub(crate) fn register_toggle_service(
             schema: None,
             service: "toggle".to_string(),
             supports_response: SupportsResponse::None,
-            target,
+            target: Some(target.description()),
         },
         move |call: ServiceCall| {
             let states = states.clone();
-            let domain_filter = domain_filter_owned.clone();
+            let target = target.clone();
             async move {
-                if let Some(entity_id) = extract_entity_id(&call, domain_filter.as_deref()) {
+                target.apply(call, |entity_id| {
                     if let Some(state) = states.get(&entity_id.to_string()) {
                         let new_state = if state.state == STATE_ON {
                             STATE_OFF
@@ -162,8 +190,7 @@ pub(crate) fn register_toggle_service(
                             Context::new(),
                         );
                     }
-                }
-                Ok(None)
+                })
             }
         },
     );
