@@ -93,6 +93,12 @@ export function conditionArguments(args: RecordValue) {
   return { schema, input } as const;
 }
 
+function freezeConditionInput(input: unknown): void {
+  if (input === null || typeof input !== 'object') return;
+  for (const child of Object.values(input)) freezeConditionInput(child);
+  Object.freeze(input);
+}
+
 function conditionPath(path: unknown): ConditionPath {
   assert(Array.isArray(path) && path.every(part => typeof part === 'string' ||
     (typeof part === 'number' && Number.isSafeInteger(part) && part >= 0 && !Object.is(part, -0))),
@@ -122,8 +128,9 @@ export function conditionResult(value: unknown, schema?: ConditionArgs['schema']
     const success = object(result.ok, 'condition success');
     shape(success, 'value templates', 'condition success');
     const expectsList = schema === 'conditions' || schema === 'script';
-    const validValue = Array.isArray(success.value) ? schema === undefined || expectsList :
-      !expectsList && conditionObject(success.value);
+    const validValue = Array.isArray(success.value)
+      ? (schema === undefined || expectsList) && success.value.every(conditionObject)
+      : !expectsList && conditionObject(success.value);
     assert(validValue, 'Invalid condition success value for schema');
     assert(Array.isArray(success.templates), 'Invalid condition templates');
     const paths = new Set<string>();
@@ -331,7 +338,7 @@ export function readBatchMessage(line: string, runId: string, suite: WireSuite):
     const message = checkMessage(parseUniqueJson(line, 'lossless', undefined, capture), runId, false, suite);
     if (message.kind === 'call') {
       assert(capture.args !== undefined, 'Missing source condition arguments');
-      Object.freeze(message.args);
+      freezeConditionInput(message.args);
       Object.freeze(message);
       conditionSources.set(message, capture.args);
     }

@@ -22,7 +22,10 @@ const file = 'tests/helpers/test_config_validation.py';
 const validChildren = '[{"condition":"state","entity_id":"light.a","state":"on"},{"condition":"template","value_template":"{{ 1 }}"}]';
 const invalidChildren = '[{"condition":"template","value_template":"{{ bad"},{"condition":"state","entity_id":"light.a"}]';
 const longOr = `{"condition":"or","conditions":${invalidChildren}}`;
-const validResult = '{"ok":{"value":{"condition":"and","conditions":[{"condition":"state","entity_id":["light.a"],"state":"on","match":"all"},{"condition":"template","value_template":"{{ 1 }}"}]},"templates":[{"path":["conditions",1,"value_template"],"source":"{{ 1 }}"}]}}';
+const validValue = '{"condition":"and","conditions":[{"condition":"state","entity_id":["light.a"],"state":"on","match":"all"},{"condition":"template","value_template":"{{ 1 }}"}]}';
+const templates = '[{"path":["conditions",1,"value_template"],"source":"{{ 1 }}"}]';
+const success = (value: string) => `{"ok":{"value":${value},"templates":${templates}}}`;
+const validResult = success(validValue);
 
 function invalidResult(key: string, raw = false, reversed = false): string {
   const path = (suffix: string) => `["${key}",${suffix}]`;
@@ -145,6 +148,52 @@ test('ordered condition comparison rejects reordered numeric keys inside a sourc
     presented[0] = presented[0].replace(validChildren, '[{"1":2,"2":1}]');
     raw[0].requestLine = raw[0].requestLine.replace(validChildren, '[{"1":2,"2":1}]');
   }, /Wrong presented source input order/);
+});
+
+type ResultLane = 'stock' | 'presented' | 'raw';
+const resultOrder = /(?:result|returned|value).*order|order.*(?:result|returned|value)/i;
+
+function replaceFirstSuccess(receipt: Receipt, lane: ResultLane, result: string) {
+  if (lane === 'raw') {
+    receipt.raw[0].replyLine = receipt.raw[0].replyLine.replace(validResult, result);
+  } else {
+    receipt[lane][0] = receipt[lane][0].replace(validResult, result);
+  }
+}
+
+test('agreement between raw and presented results cannot hide a different stock return key order', () => {
+  const moved = validValue.replace('"condition":"and",', '').replace(/\}$/u, ',"condition":"and"}');
+  reject(receipt => replaceFirstSuccess(receipt, 'stock', success(moved)), resultOrder);
+});
+
+test('ordered condition comparison rejects reordered keys in a presented child inside the return array', () => {
+  const moved = validValue.replace('"entity_id":["light.a"],"state":"on"', '"state":"on","entity_id":["light.a"]');
+  reject(receipt => replaceFirstSuccess(receipt, 'presented', success(moved)), resultOrder);
+});
+
+// Extend the captured child with opaque data. JavaScript enumerates these keys
+// in numeric order regardless of their order in the captured JSON.
+const withIndexedKeys = validValue.replace('"match":"all"', '"match":"all","opaque":[{"2":"two","1":"one"}]');
+
+test('ordered condition comparison rejects reordered integer-like keys in a nested raw return', () => {
+  const moved = withIndexedKeys.replace('"2":"two","1":"one"', '"1":"one","2":"two"');
+  reject(receipt => {
+    replaceFirstSuccess(receipt, 'stock', success(withIndexedKeys));
+    replaceFirstSuccess(receipt, 'presented', success(withIndexedKeys));
+    replaceFirstSuccess(receipt, 'raw', success(moved));
+  }, resultOrder);
+});
+
+test('matching return key order passes despite different envelope and diagnostic member order', () => {
+  const receipt = fixture();
+  replaceFirstSuccess(receipt, 'stock', success(withIndexedKeys));
+  replaceFirstSuccess(receipt, 'presented', success(withIndexedKeys));
+  replaceFirstSuccess(receipt, 'raw', `{"ok":{"templates":${templates},"value":${withIndexedKeys}}}`);
+  receipt.presented[0] = receipt.presented[0].replace(
+    `"v":1,"run_id":"${strictId}"`, `"run_id":"${strictId}","v":1`,
+  );
+  // The captured errors already put path, message and code in different orders.
+  comparison()(receipt.stock, receipt.presented, receipt.raw);
 });
 
 for (const [change, expected, actual] of [

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { strict as assert } from 'node:assert';
 import { verifyOrderedConditionCalls } from './condition-evidence';
 import type { Call } from './evidence';
 import { bindRustReply, readBatchMessage, rustRequest } from './protocol';
@@ -71,6 +72,29 @@ test('the Rust request keeps opaque condition arguments byte for byte and omits 
   expect(rustRequest(call, requestId)).toBe(`{"request_id":"${requestId}","op":"${op}","args":${scriptArgs}}`);
 });
 
+test('editing nested checked arguments cannot change the view of what Rust receives', () => {
+  const call = parsedCall(callLine(scriptArgs));
+  const input = call.args.input;
+  assert(Array.isArray(input));
+  const item: unknown = input[0];
+  assert(item && typeof item === 'object' && 'or' in item && 'opaque' in item);
+  const { or, opaque } = item;
+  assert(Array.isArray(or));
+  assert(opaque && typeof opaque === 'object' && '2' in opaque);
+  const wide = opaque['2'];
+  assert(wide && typeof wide === 'object' && 'a' in wide && 'zero' in wide);
+  const originalChild: unknown = or[0];
+  expect(originalChild).toEqual({ condition: 'state', entity_id: 'light.a', state: 'on' });
+  expect(wide.a).toBe(9007199254740993n);
+  expect(wide.zero).toBe(-0);
+
+  Reflect.set(or, 0, { condition: 'state', entity_id: 'light.b', state: 'off' });
+  Reflect.set(wide, 'a', 9007199254740992n);
+
+  expect(rustRequest(call, requestId)).toBe(`{"request_id":"${requestId}","op":"${op}","args":${scriptArgs}}`);
+  expect({ child: or[0], wide: wide.a }).toEqual({ child: originalChild, wide: 9007199254740993n });
+});
+
 test.each([
   ['opaque script success', scriptNode, 304, scriptArgs, scriptResult],
   ['template locations', templateNode, 363, templateArgs, templateResult],
@@ -139,6 +163,43 @@ test.each([
   expect(readConditionRecord(bound).kind).toBe('reply');
   expect(readConditionRecord(traceLine(line, raw)).kind).toBe('trace');
   compareAtBoundary(line, raw, raw, raw);
+});
+
+const listSchemas = ['conditions', 'script'] as const;
+
+test.each(listSchemas)('%s keeps arbitrary values inside an opaque object member', schema => {
+  // Extend the captured custom condition with values that are forbidden only as immediate list members.
+  const value = draft.replace('"opaque":{', '"opaque":{"items":[null,[],false,20.0,"text",{}],');
+  const args = `{ "schema": "${schema}", "input": ${value} }`;
+  const line = callLine(args);
+  const call = parsedCall(line);
+  const raw = success(value);
+  expect(rustRequest(call, requestId)).toBe(`{"request_id":"${requestId}","op":"${op}","args":${args}}`);
+  const bound = bindRustReply(rustLine(raw), requestId, call);
+  expect(bound).toBe(replyLine(call, raw));
+  expect(readConditionRecord(bound).kind).toBe('reply');
+  expect(readConditionRecord(traceLine(line, raw)).kind).toBe('trace');
+  compareAtBoundary(line, raw, raw, raw);
+});
+
+test.each(listSchemas)('%s rejects nonobject immediate list members at every result consumer', schema => {
+  const line = callLine(`{"schema":"${schema}","input":${templateValue}}`);
+  const call = parsedCall(line);
+  const accepted = ['null', '[]', '"text"', 'false', '20.0'].flatMap(member => {
+    // A valid first member catches first-element-only checks. Matching bad results
+    // in all three saved lanes make equality alone insufficient to reject them.
+    const raw = success(`${templateValue.slice(0, -1)},${member}]`, marker);
+    const consumers = {
+      binder: () => bindRustReply(rustLine(raw), requestId, call),
+      reply: () => readConditionRecord(replyLine(call, raw)),
+      trace: () => readConditionRecord(traceLine(line, raw)),
+      comparison: () => compareAtBoundary(line, raw, raw, raw),
+    };
+    return Object.entries(consumers).flatMap(([name, read]) => {
+      try { read(); return [`${name}: ${member}`]; } catch { return []; }
+    });
+  });
+  expect(accepted).toEqual([]);
 });
 
 const wrongShape = [

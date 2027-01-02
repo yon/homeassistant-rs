@@ -5,12 +5,13 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import pin from '../../manifest.json';
 import { canonical, enrolled, membershipTuple, verifyCohortInventory } from './cohort';
+import { type ConditionFaultAttempt, type ConditionFaultManifest, type ConditionFaultName, conditionFaultManifest, verifyConditionFaults } from './conditions-faults';
 import { type Control, launchContainers } from './container';
-import { type BatchEvidence, type BatchVerdict, type StrictRun, type Trace, checkDistinctRunIds, checkSharedFault, checkStock, faultCallInventory, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch } from './evidence';
+import { type BatchEvidence, type BatchVerdict, type StrictRun, type Trace, accountConditionObservations, checkDistinctRunIds, checkSharedFault, checkStock, faultCallInventory, faultTargets, sha256, verifyBatchEvidence, verifyCleanBatch, verifyCleanConditionEvidence } from './evidence';
 import { finiteFloat, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
-import { type Mutation, buildPytest, buildRust, committedHead, committedTree } from './images';
+import { type Mutation, buildPytest, buildRust, committedHead, committedTree, stageRust } from './images';
 import { checkBatchMessage, checkUnitMessage, finite, object, readBatchMessage, result, uuid } from './protocol';
-import { type RelayPlan, relayStrictBatch } from './relay';
+import { type ConditionStrictRun, type RelayPlan, relayStrictBatch } from './relay';
 import { captureStock, prepareUpstream } from './stock';
 import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
@@ -20,7 +21,8 @@ const requiredFaults = {
   scaling: ['states', 'int_states', 'scale', 'scale_to_int'],
   'unit-system': ['metric-wind', 'us-wind', 'membership', 'lookup', 'constructor', 'default', 'reading'],
 } as const;
-type Kind = typeof requiredFaults[Suite][number];
+type OtherSuite = keyof typeof requiredFaults;
+type Kind = typeof requiredFaults[OtherSuite][number];
 type Fault = BatchEvidence['approved']['fault'] & { kind: Kind; mutation: Mutation };
 type Manifest = Pick<BatchEvidence['approved'], 'tolerance' | 'cohort' | 'catalog' | 'errorDetails'> & {
   stockContentSha256: string;
@@ -34,6 +36,31 @@ type CompletedBatchRuns = Readonly<{
   caughtBinding: StrictRun | undefined;
   faults: readonly Readonly<{ run: StrictRun; fault: BatchEvidence['approved']['fault']; verdict: BatchVerdict }>[];
 }>;
+type ConditionStock = CompletedBatchRuns['stock'];
+type ConditionSourceHashes = ConditionFaultAttempt['sources']['before'];
+type ConditionFault = Readonly<{ name: ConditionFaultName; run: ConditionStrictRun; sources: ConditionFaultAttempt['sources'] }>;
+type CompletedConditionRuns = Readonly<{
+  suite: 'conditions';
+  stock: ConditionStock;
+  clean: ConditionStrictRun;
+  caughtCore: ConditionStrictRun;
+  caughtBinding?: ConditionStrictRun;
+  faults: readonly ConditionFault[];
+}>;
+type ConditionApproval = Readonly<{
+  upstream: string;
+  testSha256: string;
+  stockContentSha256: string;
+  faultManifest: ConditionFaultManifest;
+}>;
+
+// Two independent stock captures of the pinned upstream agree after only run
+// and case identities are normalized. Never derive this pin from a candidate.
+const conditionStockSha256 = '3223665a3d2f41abe261fcef26e9c94deaf90dd57425674caae3415c9ecc99c2';
+const conditionProbe = {
+  core: suiteInfo('conditions').coreProbe,
+  binding: 'unrepresentable condition value: object',
+};
 
 export function stockContentSha256(observations: string, runId: string, cohort?: ReadonlyArray<{ nodeId: string; credit: string }>) {
   uuid(runId);
@@ -60,7 +87,7 @@ export function stockContentSha256(observations: string, runId: string, cohort?:
     : canonical(row)).join('\n'));
 }
 
-function approveMutants(suite: Suite, faults: readonly Fault[], stock: readonly Trace[]) {
+function approveMutants(suite: OtherSuite, faults: readonly Fault[], stock: readonly Trace[]) {
   const kinds = requiredFaults[suite];
   const { target } = suiteInfo(suite);
   assert.equal(faults.length, kinds.length, 'Require one Rust behavior fault for every required category');
@@ -189,16 +216,104 @@ export async function publishBatch(output: string, verify: () => Promise<unknown
   }
 }
 
-export function publishCompletedBatch(output: string, complete: () => Promise<CompletedBatchRuns>) {
+function approvedConditionStock(approved: ConditionApproval, stock: ConditionStock) {
+  assert.equal(stock.upstream, approved.upstream, 'Wrong upstream pin');
+  assert.equal(stock.testSha256, approved.testSha256, 'Wrong test digest');
+  assert.equal(stockContentSha256(stock.observationJsonl, stock.runId), approved.stockContentSha256, 'Wrong reviewed stock content');
+  assert.equal(sha256(stock.observationJsonl), stock.observationSha256, 'Wrong stock observation digest');
+  return { upstream: approved.upstream, testSha256: approved.testSha256, stockObservationSha256: stock.observationSha256 };
+}
+
+function verifyConditionControl(approved: ReturnType<typeof approvedConditionStock>, stock: ConditionStock,
+  control: ConditionStrictRun, kind: Control) {
+  const probe = kind === 'caught-core' ? 'Caught Core import' : 'Caught binding error';
+  const { observationJsonl, runId } = control;
+  assert(observationJsonl.endsWith('\n'), `${probe}: missing terminal record`);
+  const start = observationJsonl.lastIndexOf('\n', observationJsonl.length - 2) + 1;
+  const end = readBatchMessage(observationJsonl.slice(start), runId, 'conditions');
+  assert(end.kind === 'end' && end.status === 1 && control.exitCode === 1, `${probe} did not invalidate pytest`);
+  assert.deepEqual(end, control.observations.at(-1), `${probe}: terminal record differs from captured evidence`);
+  assert.deepEqual(end.imports, kind === 'caught-core' ? [conditionProbe.core] : [], `${probe}: wrong imports`);
+  assert.deepEqual(end.errors, kind === 'caught-binding' ? [conditionProbe.binding] : [], `${probe}: wrong binding errors`);
+
+  // Only the deliberate terminal marker may differ. Apply regular clean
+  // accounting to every original phase, call and raw reply in the control.
+  const taken = { ...end, status: 0, imports: [], errors: [] };
+  verifyCleanConditionEvidence(approved, stock, {
+    ...control, exitCode: 0, observationJsonl: `${observationJsonl.slice(0, start)}${JSON.stringify(taken)}\n`,
+  });
+}
+
+function verifyCompletedConditions(batch: CompletedConditionRuns, approval: ConditionApproval) {
+  const { stock, clean, caughtCore, caughtBinding, faults } = batch;
+  assert(caughtBinding, 'Missing caught binding control');
+  const runs = [clean, caughtCore, caughtBinding, ...faults.map(({ run }) => run)];
+  checkDistinctRunIds(stock, ...runs);
+  assert.match(clean.revision, /^[a-f0-9]{40}$/u, 'Missing committed condition revision');
+  const instances = new Set<string>();
+  for (const run of runs) {
+    uuid(run.rustInstance);
+    assert(!instances.has(run.rustInstance), 'Reused condition Rust instance');
+    instances.add(run.rustInstance);
+    assert.equal(run.revision, clean.revision, 'Wrong condition candidate revision');
+    assert.match(run.rustImage, /^sha256:[a-f0-9]{64}$/u, 'Wrong condition Rust image identity');
+    assert.match(run.pythonImage, /^sha256:[a-f0-9]{64}$/u, 'Wrong condition pytest image identity');
+    assert.equal(run.pythonImage, clean.pythonImage, 'Wrong condition pytest image');
+  }
+  for (const control of [caughtCore, caughtBinding]) {
+    assert.equal(control.rustImage, clean.rustImage, 'Condition control used the wrong Rust image');
+  }
+  assert.equal(new Set([clean.rustImage, ...faults.map(({ run }) => run.rustImage)]).size,
+    faults.length + 1, 'Reused condition Rust fault image');
+  const approvedStock = approvedConditionStock(approval, stock);
+  const coverage = verifyCleanConditionEvidence(approvedStock, stock, clean);
+  verifyConditionControl(approvedStock, stock, caughtCore, 'caught-core');
+  verifyConditionControl(approvedStock, stock, caughtBinding, 'caught-binding');
+  const baseline = { ...accountConditionObservations(stock, 'stock'), runId: stock.runId };
+  const plans = new Map(approval.faultManifest.faults.map(plan => [plan.name, plan]));
+  const attempts = faults.map(({ name, run, sources }) => {
+    const plan = plans.get(name);
+    assert(plan, `Unapproved condition fault: ${name}`);
+    return { ...accountConditionObservations(run, 'strict', plan.expectedFailures),
+      name, runId: run.runId, exchanges: run.exchanges, sources };
+  });
+  verifyConditionFaults(approval.faultManifest, baseline, clean.runId, attempts);
+  return coverage;
+}
+
+export function publishCompletedBatch(output: string, complete: () => Promise<CompletedBatchRuns>): Promise<void>;
+export function publishCompletedBatch(output: string, complete: () => Promise<CompletedConditionRuns>, approval: ConditionApproval): Promise<void>;
+export function publishCompletedBatch(output: string, complete: () => Promise<CompletedBatchRuns | CompletedConditionRuns>, approval?: ConditionApproval) {
   return publishBatch(output, async () => {
     const batch = await complete();
+    if ('suite' in batch && batch.suite === 'conditions') {
+      assert(approval, 'Missing independent condition approval');
+      return { ...batch, coverage: verifyCompletedConditions(batch, approval), approved: approval };
+    }
+    assert(!approval, 'Condition approval requires condition runs');
     checkDistinctRunIds(batch.stock, batch.clean, batch.caughtCore,
       ...(batch.caughtBinding ? [batch.caughtBinding] : []), ...batch.faults.map(({ run }) => run));
     return batch;
   });
 }
 
-async function run({ candidate, stockTrace, upstream, suite }: { candidate: string; stockTrace?: string; upstream?: string; suite: Suite }) {
+type RunInputs = { candidate: string; stockTrace?: string; upstream?: string };
+function batchPlan<S extends Suite>(suite: S, revision: string, pythonImage: string, rustImage: string): RelayPlan & { suite: S } {
+  return { suite, revision, pythonImage, rustImage, runId: crypto.randomUUID(), rustInstance: crypto.randomUUID(), timeoutMs: 120_000 };
+}
+
+function stockFile(stockTrace: string) {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(stockTrace));
+}
+
+function stockIdentity(observationJsonl: string) {
+  const runId = object(JSON.parse(observationJsonl.split('\n', 1)[0]), 'stock inventory').run_id;
+  assert(typeof runId === 'string', 'Missing stock run identity');
+  uuid(runId);
+  return runId;
+}
+
+async function run({ candidate, stockTrace, upstream, suite }: RunInputs & { suite: OtherSuite }) {
   const info = suiteInfo(suite);
   const { target, testDigest } = info;
   const planFile = { units: 'unit-plan.json', template: 'template-plan.json', scaling: 'scaling-plan.json', 'unit-system': 'unit-system-plan.json' }[suite];
@@ -212,11 +327,10 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
     const stockSource = upstream ?? prepareUpstream(scratch);
     const newRunId = crypto.randomUUID();
     const { observations: observationJsonl, extrasLockSha256 } = stockTrace
-      ? { observations: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(stockTrace)), extrasLockSha256: undefined }
+      ? { observations: stockFile(stockTrace), extrasLockSha256: undefined }
       : captureStock(scratch, stockSource, newRunId, suite);
     const firstLine = observationJsonl.split('\n', 1)[0];
-    const runId = stockTrace ? object(JSON.parse(firstLine), 'stock inventory').run_id : newRunId;
-    assert(typeof runId === 'string', 'Missing stock run identity');
+    const runId = stockTrace ? stockIdentity(observationJsonl) : newRunId;
     assert.equal(stockContentSha256(observationJsonl, runId, manifest.cohort), manifest.stockContentSha256, 'Wrong reviewed stock content');
     const inventory = readBatchMessage(firstLine, runId, suite);
     assert(inventory.kind === 'inventory' && inventory.cases.length === info.cases, 'Wrong pinned test inventory size');
@@ -244,8 +358,7 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
     const pytest = buildPytest(join(scratch, 'pytest'), stockSource, suite);
     const cleanImage = buildRust(join(scratch, 'clean'), candidate, revision, suite);
     const attempt = (rustImage: string, control?: Control) => {
-      const plan: RelayPlan = { suite, runId: crypto.randomUUID(), rustInstance: crypto.randomUUID(), revision,
-        pythonImage: pytest.image, rustImage, timeoutMs: 120_000 };
+      const plan = batchPlan(suite, revision, pytest.image, rustImage);
       return relayStrictBatch(plan, launchContainers(plan, control), () => {});
     };
     const clean = await attempt(cleanImage.image);
@@ -286,6 +399,61 @@ async function run({ candidate, stockTrace, upstream, suite }: { candidate: stri
   }
 }
 
+async function runConditions({ candidate, stockTrace, upstream }: RunInputs, approval: ConditionApproval) {
+  const suite = 'conditions' as const;
+  const { target, testDigest } = suiteInfo(suite);
+  const scratch = mkdtempSync(join(tmpdir(), 'ha-strict-batch-'));
+  try {
+    let stockSource = upstream;
+    const getStockSource = () => stockSource ??= prepareUpstream(scratch);
+    const newRunId = crypto.randomUUID();
+    const { observations: observationJsonl, extrasLockSha256 } = stockTrace
+      ? { observations: stockFile(stockTrace), extrasLockSha256: undefined }
+      : captureStock(scratch, getStockSource(), newRunId, suite);
+    const stock: ConditionStock & { capture: 'external' | 'local-pinned' } = {
+      runId: stockTrace ? stockIdentity(observationJsonl) : newRunId, exitCode: 0, upstream: pin.commit,
+      testSha256: testDigest, observationJsonl, observationSha256: sha256(observationJsonl),
+      capture: stockTrace ? 'external' : 'local-pinned',
+    };
+    const approvedStock = approvedConditionStock(approval, stock);
+    accountConditionObservations(stock, 'stock');
+
+    const revision = committedHead(candidate);
+    const pytest = buildPytest(join(scratch, 'pytest'), getStockSource(), suite);
+    const rust = buildRust(join(scratch, 'clean'), candidate, revision, suite);
+    const before: ConditionSourceHashes | undefined = rust.sources;
+    assert(before, 'Missing measured original condition source digests');
+    assert.deepEqual(before, approval.faultManifest.originalSources, 'Wrong original condition source digests from staging');
+    const attempt = (image: string, control?: Control) => {
+      const plan = batchPlan(suite, revision, pytest.image, image);
+      return relayStrictBatch(plan, launchContainers(plan, control), () => {});
+    };
+    const clean = await attempt(rust.image);
+    verifyCleanConditionEvidence(approvedStock, stock, clean);
+    const caughtCore = await attempt(rust.image, 'caught-core');
+    verifyConditionControl(approvedStock, stock, caughtCore, 'caught-core');
+    const caughtBinding = await attempt(rust.image, 'caught-binding');
+    verifyConditionControl(approvedStock, stock, caughtBinding, 'caught-binding');
+    const stagedFaults = [];
+    const images = new Set([rust.image]);
+    for (const fault of approval.faultManifest.faults) {
+      const artifact = buildRust(join(scratch, `fault-${fault.name}`), candidate, revision, suite, fault.mutation);
+      assert(artifact.sources, `Missing staged source digests for ${fault.name}`);
+      assert(!images.has(artifact.image), 'Reused condition Rust fault image');
+      images.add(artifact.image);
+      stagedFaults.push({ name: fault.name, run: await attempt(artifact.image), staged: artifact.sources });
+    }
+    const { sources: after } = stageRust(join(scratch, 'restored'), candidate, revision, suite);
+    assert(after, 'Missing measured restored condition source digests');
+    const faults = stagedFaults.map(({ name, run, staged }) => ({ name, run, sources: { before, staged, after } }));
+    return { suite, revision, tree: committedTree(candidate, revision), test: target, testDigest,
+      upstream: pin.commit, stockRuntime: { python: pin.python, pytest: '9.2.0', lockSha256: pin.lockSha256, extrasLockSha256 },
+      pytest, rust, stock, clean, caughtCore, caughtBinding, faults };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 if (import.meta.main) {
   const { values } = parseArgs({ args: Bun.argv.slice(2), strict: true, options: {
     candidate: { type: 'string', default: '.' }, 'stock-trace': { type: 'string' },
@@ -295,6 +463,12 @@ if (import.meta.main) {
   const suite = selectExecutableSuite(values.suite ?? 'units');
   const output = resolve(values.output ?? 'strict-batch-result.json');
   assert(![candidate, stockTrace, upstream].some(input => input && resolve(input) === output), 'Batch output must be separate from inputs');
-  await publishCompletedBatch(output, () => run({ candidate, stockTrace, upstream, suite }));
+  if (suite === 'conditions') {
+    const approval = { upstream: pin.commit, testSha256: suiteInfo(suite).testDigest, stockContentSha256: conditionStockSha256,
+      faultManifest: conditionFaultManifest() };
+    await publishCompletedBatch(output, () => runConditions({ candidate, stockTrace, upstream }, approval), approval);
+  } else {
+    await publishCompletedBatch(output, () => run({ candidate, stockTrace, upstream, suite }));
+  }
   console.log(`Verified isolated ${suite} batch: ${output}`);
 }

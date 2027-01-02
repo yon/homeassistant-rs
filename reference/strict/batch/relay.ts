@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { randomUUID } from 'node:crypto';
-import type { Exchange, Observation, StrictRun } from './evidence';
+import type { Call, Exchange, Observation, StrictRun } from './evidence';
 import { bindRustReply, readBatchMessage, rustRequest } from './protocol';
 import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
@@ -13,10 +13,22 @@ export type Lane = {
   exited: Promise<number>;
 };
 export type Launch = (role: 'pytest' | 'rust', image: string) => Lane;
+type ConditionPlan = RelayPlan & { suite: 'conditions' };
+type OtherPlan = RelayPlan & { suite?: Exclude<Suite, 'conditions'> };
+type Run<Observed> = Omit<StrictRun, 'observations' | 'observationJsonl'> & {
+  observations: readonly Observed[];
+  observationJsonl: string;
+};
+const readCondition = (line: string, runId: string) => readBatchMessage(line, runId, 'conditions');
+export type ConditionObservation = Exclude<ReturnType<typeof readCondition>, { kind: 'call' | 'reply' }>;
+export type ConditionStrictRun = Run<ConditionObservation>;
 
 // Recorded exchanges can survive for diagnosis. Only the resolved, complete
 // run can be passed to evidence verification; rejection yields no candidate.
-export async function relayStrictBatch(plan: RelayPlan, launch: Launch, record: (exchange: Exchange) => void): Promise<StrictRun> {
+export function relayStrictBatch(plan: ConditionPlan, launch: Launch, record: (exchange: Exchange) => void): Promise<ConditionStrictRun>;
+export function relayStrictBatch(plan: OtherPlan, launch: Launch, record: (exchange: Exchange) => void): Promise<StrictRun>;
+export function relayStrictBatch(plan: RelayPlan, launch: Launch, record: (exchange: Exchange) => void): Promise<StrictRun | ConditionStrictRun>;
+export async function relayStrictBatch(plan: RelayPlan, launch: Launch, record: (exchange: Exchange) => void): Promise<StrictRun | ConditionStrictRun> {
   const suite = selectExecutableSuite(plan.suite ?? 'units');
   assert(Number.isSafeInteger(plan.timeoutMs) && plan.timeoutMs > 0 && plan.timeoutMs <= 600_000, 'Invalid batch deadline');
   const abort = new AbortController();
@@ -34,7 +46,10 @@ export async function relayStrictBatch(plan: RelayPlan, launch: Launch, record: 
     lanes.push(pytest);
     const rust = launch('rust', plan.rustImage);
     lanes.push(rust);
-    return await Promise.race([deadline, drive(suite, plan, pytest, rust, record, abort.signal)]);
+    const drivePlan = { plan, pytest, rust, record, signal: abort.signal, catalog: suiteInfo(suite).catalog };
+    const running = suite === 'conditions' ? drive<ConditionObservation>(drivePlan, readCondition)
+      : drive<Observation>(drivePlan, (line, runId) => readBatchMessage(line, runId, suite));
+    return await Promise.race([deadline, running]);
   } catch (error) {
     abort.abort(error);
     await Promise.allSettled(lanes.map(async lane => lane.stop()));
@@ -44,19 +59,24 @@ export async function relayStrictBatch(plan: RelayPlan, launch: Launch, record: 
   }
 }
 
-async function drive(suite: Suite, plan: Omit<RelayPlan, 'suite'>, pytest: Lane, rust: Lane, record: (exchange: Exchange) => void, signal: AbortSignal): Promise<StrictRun> {
-  const observations: Observation[] = [];
+type DrivePlan = { plan: RelayPlan; pytest: Lane; rust: Lane; record: (exchange: Exchange) => void;
+  signal: AbortSignal; catalog: ReturnType<typeof suiteInfo>['catalog'] };
+
+async function drive<Observed extends Observation | ConditionObservation>(
+  { plan, pytest, rust, record, signal, catalog }: DrivePlan,
+  read: (line: string, runId: string) => Observed | Call | { kind: 'reply' },
+): Promise<Run<Observed>> {
+  const observations: Observed[] = [];
   const observationLines: string[] = [];
   const exchanges: Exchange[] = [];
   const replies = rust.lines[Symbol.asyncIterator]();
-  const { catalog } = suiteInfo(suite);
   let ended = false;
   let bootstrapped = false;
   let inventoried = false;
   for await (const line of pytest.lines) {
     signal.throwIfAborted();
     assert(!ended, 'Output followed the pytest end record');
-    const message = readBatchMessage(line, plan.runId, suite);
+    const message = read(line, plan.runId);
     assert(message.kind !== 'reply', 'Unexpected reply from pytest');
     if (message.kind === 'call') {
       if (message.op === catalog) {

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { type BatchEvidence, sha256, verifyCleanBatch } from './evidence';
+import { type BatchEvidence, type StrictRun, sha256, verifyCleanBatch } from './evidence';
 import { parseExactJson } from './exact-json';
 import { bindRustReply, readBatchMessage, rustRequest } from './protocol';
 import { type Launch, type RelayPlan, relayStrictBatch } from './relay';
@@ -82,7 +82,7 @@ function fixture(readings: readonly Reading[]) {
       },
     };
   };
-  const plan: RelayPlan = {
+  const plan: RelayPlan & { suite: 'unit-system' } = {
     suite: selectSuite('unit-system'), runId, revision: '1'.repeat(40), timeoutMs: 5_000,
     pythonImage: `sha256:${'2'.repeat(64)}`, rustImage: `sha256:${'3'.repeat(64)}`, rustInstance: instanceId,
   };
@@ -156,7 +156,7 @@ function compareWithStock(readings: readonly Reading[], { suite, revision }: Rel
     cases: [{ nodeId, credit: 'behavior' }], tolerance: [],
     fault: { nodeId, seq: 1, failure: { type: 'AssertionError', path: 'tests/util/test_unit_system.py', line: 1 }, changed: { ok: 0 } },
   };
-  return (run: Awaited<ReturnType<typeof relayStrictBatch>>) => verifyCleanBatch(approved, stock, run);
+  return (run: StrictRun) => verifyCleanBatch(approved, stock, run);
 }
 
 test('evidence rejects rounding and changed numeric kinds independently of the pytest result', async () => {

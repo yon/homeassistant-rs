@@ -22,7 +22,9 @@ TEMPLATE_LOGGER = "homeassistant.components.template"
 STOCK_TEMPLATE_LOGGER = f"{TEMPLATE_LOGGER}.validators"
 SCALING = "tests/util/test_scaling.py"
 UNIT_SYSTEM = "tests/util/test_unit_system.py"
+CONDITIONS = "tests/helpers/test_config_validation.py"
 APPROVED_SOURCES = MappingProxyType({
+    CONDITIONS: "e8cebb6a3656c41a3dee9239581f2fc866b1abe0641cc39f91f867482407059a",
     UNIT_SYSTEM: "71ad46755342801a1938df13b6eb50d656c0a73d0921406a31add2039fe1442c",
     UNITS: "0b87360d1615392e3a5acf018fb8553651df8c3a0e63df1cde34b5846a19177d",
     TEMPLATE: "c67a1050b00b6091ea19e5732d32c8ab1d80b7dc01a22c9b14ab4d8a89eebaf8",
@@ -30,6 +32,7 @@ APPROVED_SOURCES = MappingProxyType({
 })
 BINDINGS = MappingProxyType({
     UNITS: "unit_conversion", TEMPLATE: "template_binding", SCALING: "scaling_binding", UNIT_SYSTEM: "unit_system_binding",
+    CONDITIONS: "condition_binding",
 })
 TEMPLATE_MODULES = frozenset({
     "homeassistant", "homeassistant.components", TEMPLATE_LOGGER,
@@ -44,6 +47,12 @@ UNIT_SYSTEM_MODULES = frozenset({
     "homeassistant.const", "homeassistant.core", "homeassistant.core_config",
     "homeassistant.exceptions", "homeassistant.util", "homeassistant.util.unit_system",
 })
+CONDITION_MODULES = frozenset({
+    "homeassistant", "homeassistant.core", "homeassistant.exceptions", "homeassistant.helpers",
+    "homeassistant.helpers.config_validation", "homeassistant.helpers.issue_registry",
+    "homeassistant.helpers.selector", "homeassistant.helpers.template", "homeassistant.util",
+    "homeassistant.util.dt", "homeassistant.util.yaml",
+})
 UNIT_SYSTEM_ERRORS = {
     "unit_system.lookup": {"ValueError"},
     "unit_system.construct": {"ValueError"},
@@ -57,6 +66,33 @@ MAX_REPLY_BYTES = 1024 * 1024
 
 class BoundaryError(RuntimeError):
     """The batch cannot earn proof after a boundary failure."""
+
+
+class ConditionLifecycle:
+    """A fixture can mark a pytest phase without supplying a running home."""
+
+    def __init__(self, invalidate):
+        self._invalidate = invalidate
+
+    def __bool__(self):
+        self._unavailable("truth test")
+
+    def __getattr__(self, name):
+        self._unavailable(name)
+
+    def _unavailable(self, use):
+        error = BoundaryError(f"unimplemented condition hass fixture behavior: {use}")
+        self._invalidate(error)
+        raise error
+
+
+class ConditionFixtures:
+    def __init__(self, invalidate):
+        self._invalidate = invalidate
+
+    @pytest.fixture
+    def hass(self):
+        return ConditionLifecycle(self._invalidate)
 
 
 def unique_keys(pairs):
@@ -175,6 +211,12 @@ class Batch:
         self.errors = []
 
     def bootstrap(self):
+        if self.node == CONDITIONS:
+            strict = self.binding.build_strict_binding(
+                self.strict_condition_call, invalidate=self.invalidate
+            )
+            self.install_shells(strict.modules, CONDITION_MODULES, "condition")
+            return [ConditionFixtures(self.invalidate)]
         if self.node == TEMPLATE:
             strict = self.binding.build_strict_binding(
                 self.strict_template_call, invalidate=self.invalidate
@@ -214,6 +256,24 @@ class Batch:
                 f"{item.nodeid}: template call logs differ from ordered diagnostics: "
                 f"expected {expected!r}, observed {observed!r}"
             )
+
+    def condition_selection(self, nodes):
+        plan = Path(__file__).resolve().with_name("conditions-plan.json")
+        data = json.loads(plan.read_bytes(), object_pairs_hook=unique_keys)
+        if type(data) is not dict or set(data) != {"cohort"}:
+            raise BoundaryError("malformed condition collection plan")
+        cohort = data["cohort"]
+        if type(cohort) is not list or len(cohort) != 550 or any(
+            type(entry) is not dict or set(entry) != {"nodeId", "credit"}
+            or entry["credit"] not in ("behavior", "outside") for entry in cohort
+        ):
+            raise BoundaryError("malformed condition collection cohort")
+        if nodes != [entry["nodeId"] for entry in cohort]:
+            raise BoundaryError("condition collection order does not match the pinned plan")
+        selected = [entry["credit"] == "behavior" for entry in cohort]
+        if sum(selected) != 175:
+            raise BoundaryError("condition collection enrolls the wrong number of cases")
+        return selected
 
     def emit(self, kind, **fields):
         print(json.dumps({"v": 1, "kind": kind, "run_id": self.run_id, **fields},
@@ -283,6 +343,29 @@ class Batch:
             raise
         self.emit("trace", **call, result=encoded)
         return result
+
+    def observe_condition(self, op, args, *, present=None, perform=None):
+        try:
+            if op != "condition.normalize" or type(args) is not dict:
+                raise BoundaryError("malformed condition operation")
+            call = self.start_call(op, args)
+            if perform is None:
+                reply = self.exchange(call)
+                error = reply.get("error")
+                if (set(reply) == {"error"} and type(error) is dict
+                        and set(error) == {"code", "detail"} and error["code"] == "BindingError"
+                        and type(error["detail"]) is str):
+                    raise self.binding.BindingError(error["detail"])
+                shown = present(reply)
+            else:
+                shown = perform()
+            self.emit("trace", **call, result=shown.result)
+            # An expected validation exception is returned here. The binding
+            # raises that same object after the complete trace has been written.
+            return shown.value
+        except Exception as error:
+            self.invalidate(error)
+            raise
 
     def observe_stock_scaling(self, op, args, perform):
         try:
@@ -356,11 +439,15 @@ class Batch:
         ):
             self.errors.append("empty, duplicate, or foreign pytest inventory")
             raise BoundaryError(self.errors[-1])
+        selected = self.condition_selection(nodes) if self.node == CONDITIONS else None
         self.cases = {node: f"{self.run_id}:{ordinal}" for ordinal, node in enumerate(nodes, 1)}
         self.emit("inventory", cases=[{"case_id": case, "node_id": node}
                                       for node, case in self.cases.items()])
 
-        if self.lane == "strict" and self.node == UNIT_SYSTEM:
+        if selected is not None:
+            session.items[:] = [item for item, enroll in zip(session.items, selected, strict=True)
+                                if enroll]
+        elif self.lane == "strict" and self.node == UNIT_SYSTEM:
             plan = Path(__file__).resolve().with_name("unit-system-plan.json")
             cohort = json.loads(plan.read_bytes())["cohort"]
             if nodes != [entry["nodeId"] for entry in cohort]:
@@ -420,6 +507,8 @@ class Batch:
                 self.scope.enter_context(self.binding.instrument_stock(self.observe_stock_scaling))
             elif self.node == UNIT_SYSTEM:
                 self.scope.enter_context(self.binding.instrument_stock(self.stock_unit_system_call))
+            elif self.node == CONDITIONS:
+                self.scope.enter_context(self.binding.instrument_stock(self.stock_condition_call))
             else:
                 self.binding.instrument_stock(self.observe)
 
@@ -456,6 +545,9 @@ class Batch:
             raise BoundaryError("malformed unit system operation")
         return self.start_call(op, args)
 
+    def stock_condition_call(self, op, args, perform):
+        return self.observe_condition(op, args, perform=perform)
+
     def stock_template_call(self, op, args, perform):
         return self.observe_template(op, args, perform=perform)
 
@@ -471,6 +563,9 @@ class Batch:
 
     def strict_call(self, op, args):
         return self.observe(op, args)
+
+    def strict_condition_call(self, op, args, present):
+        return self.observe_condition(op, args, present=present)
 
     def strict_scaling_call(self, op, args):
         try:

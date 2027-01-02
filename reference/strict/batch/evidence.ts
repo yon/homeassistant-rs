@@ -1,7 +1,9 @@
 import { strict as assert } from 'node:assert';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { verifyOrderedConditionCalls } from './condition-evidence';
 import { type CohortCase, enrolled, membershipInput, membershipTuple, verifyCohortInventory, verifyMembershipCalls } from './cohort';
+import { conditionsCohort, conditionsTarget } from './conditions-cohort';
 import { finiteFloat } from './exact-json';
 import { checkBatchMessage, finite, matchingReply, object, phases, readBatchMessage, readMessage, result, uuid } from './protocol';
 import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
@@ -47,7 +49,8 @@ export type StrictRun = {
   observationJsonl?: string;
   exchanges: readonly Exchange[];
 };
-export type FaultTarget = { nodeId: string; seq: number; failure: Failure; changed: Result;
+export type CallFailure = { nodeId: string; failure: Failure };
+export type FaultTarget = CallFailure & { seq: number; changed: Result;
   omittedAfterAssertion?: readonly number[]; membershipInput?: Record<string, unknown> };
 export type FaultExpectation = FaultTarget & { sharedDirect?: FaultTarget; additionalTarget?: FaultTarget };
 export function faultCallInventory(traces: readonly Trace[], fault: FaultExpectation): readonly Trace[] {
@@ -82,6 +85,11 @@ export type BatchEvidence = {
 };
 export type BatchVerdict = { behaviorCases: number; metadataCases: number; calls: number; faultCases: number };
 
+type Receipt = Pick<StrictRun, 'runId' | 'exitCode'> & { observationJsonl: string };
+type StockApproval = Pick<BatchEvidence['approved'], 'upstream' | 'testSha256' | 'stockObservationSha256'>;
+type Lane = 'stock' | 'strict';
+type AccountingTrace = Omit<Trace, 'result'> & { result: { ok: unknown } | { error: { code: string } } };
+
 export const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const key = (nodeId: string, seq: number) => JSON.stringify([nodeId, seq]);
 const imageId = /^sha256:[0-9a-f]{64}$/;
@@ -109,25 +117,39 @@ export function checkStock(approved: BatchEvidence['approved'], stock: BatchEvid
   return stockCalls(approvedSuite(approved), approved, stock);
 }
 
-function stockCalls(suite: Suite, approved: BatchEvidence['approved'], stock: BatchEvidence['stock']) {
+function checkStockReceipt(approved: StockApproval, stock: BatchEvidence['stock']) {
   assert.equal(stock.upstream, approved.upstream, 'Wrong upstream pin');
   assert.equal(stock.testSha256, approved.testSha256, 'Wrong test digest');
   assert.equal(sha256(stock.observationJsonl), approved.stockObservationSha256, 'Wrong reviewed stock trace digest');
   uuid(stock.runId);
-  return account(suite, approved, readObservations(stock.observationJsonl, stock.runId, 'stock', suite), stock.runId, stock.exitCode, false, true);
 }
 
-function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict', suite: Suite) {
+function stockCalls(suite: Suite, approved: BatchEvidence['approved'], stock: BatchEvidence['stock']) {
+  checkStockReceipt(approved, stock);
+  const observations = readObservations(stock.observationJsonl, stock.runId, 'stock', suite);
+  return account(suite, approved, observations, stock, [], 'stock').calls.map(({ trace }) => trace);
+}
+
+function observationLines(jsonl: string, lane: Lane) {
   const lines = jsonl.split('\n');
   assert.equal(lines.pop(), '', `Missing terminal newline in ${lane} JSONL`);
-  return lines.map((line) => {
+  return lines;
+}
+
+function readObservations(jsonl: string, runId: string, lane: Lane, suite: Suite) {
+  return observationLines(jsonl, lane).map((line) => {
     const event = readBatchMessage(line, runId, suite);
     assert(event.kind !== 'call' && event.kind !== 'reply', `Unexpected ${lane} wire record`);
     return event;
   });
 }
 
-function account(suite: Suite, approved: BatchEvidence['approved'], observations: readonly Observation[], runId: string, exitCode: number, mutant: boolean, stock = false) {
+function account<T extends AccountingTrace>(
+  suite: Suite | 'conditions', approved: Pick<BatchEvidence['approved'], 'cases' | 'cohort'>,
+  observations: readonly (Exclude<Observation, Trace> | T)[], { runId, exitCode }: Pick<Receipt, 'runId' | 'exitCode'>,
+  targets: readonly CallFailure[], lane: Lane,
+) {
+  assert(lane !== 'stock' || targets.length === 0, 'Stock evidence cannot allow failures');
   const inventory = observations[0];
   assert(inventory?.kind === 'inventory' && inventory.cases.length > 0, 'Missing or empty inventory');
   assert(approved.cases.length > 0 && new Set(approved.cases.map(item => item.nodeId)).size === approved.cases.length,
@@ -139,16 +161,18 @@ function account(suite: Suite, approved: BatchEvidence['approved'], observations
     assert.equal(case_id, `${runId}:${index + 1}`, 'Wrong case identity in inventory');
     return [node_id, case_id];
   }));
+  const executeFullCollection = lane === 'stock' && suite !== 'conditions';
+  let coverage: ReturnType<typeof verifyCohortInventory> | undefined;
   if (approved.cohort) {
     assert.deepEqual(approved.cohort.filter(enrolled), approved.cases, 'Wrong reviewed enrollment');
-    if (!stock) verifyCohortInventory(approved.cohort, collection, observations.flatMap(row =>
+    if (!executeFullCollection) coverage = verifyCohortInventory(approved.cohort, collection, observations.flatMap(row =>
       row.kind === 'phase' && row.phase === 'setup' ? [row.node_id] : []));
   }
-  const calls: Trace[] = [];
-  const targets = mutant ? faultTargets(approved.fault) : [];
+  const calls: { trace: T; offset: number }[] = [];
   let offset = 1;
-  let faultCases = 0;
-  for (const item of stock ? original : approved.cases) {
+  const failures: CallFailure[] = [];
+  let phaseCount = 0;
+  for (const item of executeFullCollection ? original : approved.cases) {
     const { nodeId, credit } = item;
     const caseId = collectedIds.get(nodeId);
     let seq = 1;
@@ -159,7 +183,7 @@ function account(suite: Suite, approved: BatchEvidence['approved'], observations
         assert.equal(next.node_id, nodeId, 'Unexpected case order');
         assert.equal(next.case_id, caseId, 'Wrong case identity');
         assert.equal(next.seq, seq++, 'Wrong trace sequence');
-        if (enrolled(item)) calls.push(next);
+        if (enrolled(item)) calls.push({ trace: next, offset });
         offset += 1;
       }
       const report = observations[offset++];
@@ -172,14 +196,19 @@ function account(suite: Suite, approved: BatchEvidence['approved'], observations
       const target = phase === 'call' && targets.find(item => item.nodeId === nodeId);
       if (target) {
         assert.equal(report.outcome, 'failed', 'Expected mutant assertion did not fail');
-        assert.deepEqual(report.failure, target.failure, 'Wrong mutant assertion location or type');
-        faultCases += 1;
+        assert(report.failure && isDeepStrictEqual(report.failure, target.failure), 'Wrong mutant assertion location or type');
+        failures.push({ nodeId: report.node_id, failure: report.failure });
       } else {
         assert.equal(report.outcome, 'passed', 'Unexpected peer failure');
         assert(!report.failure, 'Unexpected failure record on a passing phase');
       }
+      phaseCount += 1;
     }
-    if (enrolled(item)) assert(credit === 'behavior' || approved.cohort ? seq > 1 : seq === 1,
+    if (suite === 'conditions') {
+      const comparison = ['test_condition_shorthand_same_as_long_form[', 'test_condition_shorthand_invalid_same_as_long_form[']
+        .some(name => nodeId.startsWith(`${conditionsTarget}::${name}`));
+      assert.equal(seq - 1, comparison ? 2 : 1, `Wrong condition call count for ${nodeId}`);
+    } else if (enrolled(item)) assert(credit === 'behavior' || approved.cohort ? seq > 1 : seq === 1,
       `Wrong behavior or metadata credit for ${nodeId}`);
   }
   const end = observations[offset];
@@ -188,15 +217,34 @@ function account(suite: Suite, approved: BatchEvidence['approved'], observations
   assert.deepEqual(end.imports, [], 'Unexpected Python Core import');
   assert.deepEqual(end.errors, [], 'Batch reported binding errors');
   if (suite === 'template' || suite === 'scaling') {
-    assert(calls.every(trace => 'ok' in trace.result), 'Batch evidence contains a binding error');
+    assert(calls.every(({ trace }) => 'ok' in trace.result), 'Batch evidence contains a binding error');
   }
   if (suite === 'unit-system') {
-    assert(calls.every(trace => 'ok' in trace.result || trace.result.error.code !== 'BindingError'), 'Unit system evidence contains a binding error');
+    assert(calls.every(({ trace }) => 'ok' in trace.result || trace.result.error.code !== 'BindingError'), 'Unit system evidence contains a binding error');
   }
-  assert.equal(faultCases, targets.length, 'Missing designated fault case');
-  assert.equal(end.status, mutant ? 1 : 0, 'Wrong pytest status');
+  assert.equal(failures.length, targets.length, 'Missing designated fault case');
+  assert.equal(end.status, targets.length ? 1 : 0, 'Wrong pytest status');
   assert.equal(exitCode, end.status, 'Wrong process exit status');
-  return calls;
+  return { calls, coverage, collected: collection.length, phaseCount, failures };
+}
+
+const conditionEnrollment = { cohort: conditionsCohort, cases: conditionsCohort.filter(enrolled) };
+
+export function accountConditionObservations(
+  receipt: Receipt, lane: Lane = 'strict', expectedFailures: readonly CallFailure[] = [],
+) {
+  uuid(receipt.runId);
+  const lines = observationLines(receipt.observationJsonl, lane);
+  const observations = lines.map(line => {
+    const event = readBatchMessage(line, receipt.runId, 'conditions');
+    assert(event.kind !== 'call' && event.kind !== 'reply', `Unexpected ${lane} wire record`);
+    return event;
+  });
+  const { calls, coverage, collected, phaseCount, failures } =
+    account('conditions', conditionEnrollment, observations, receipt, expectedFailures, lane);
+  assert(coverage, 'Missing conditions enrollment accounting');
+  return { collected, selected: coverage.behavior, outside: coverage.outside, phaseCount,
+    callLines: calls.map(({ offset }) => lines[offset]), failures };
 }
 
 function strictCalls(suite: Suite, approved: BatchEvidence['approved'], run: StrictRun, mutant: boolean) {
@@ -217,7 +265,8 @@ function strictCalls(suite: Suite, approved: BatchEvidence['approved'], run: Str
       assert.deepEqual(observed, captured[index], `Structured observation ${index + 1} differs from captured Python trace`);
     }
   }
-  const traces = account(suite, approved, observations, run.runId, run.exitCode, mutant);
+  const targets = mutant ? faultTargets(approved.fault) : [];
+  const traces = account(suite, approved, observations, run, targets, 'strict').calls.map(({ trace }) => trace);
   const { catalog } = suiteInfo(suite);
   const offset = catalog === null ? 0 : 1;
   assert.equal(run.exchanges.length, traces.length + offset, 'Missing raw exchange or unexpected raw reply');
@@ -384,4 +433,17 @@ export function verifyCleanBatch(approved: BatchEvidence['approved'], stock: Bat
   assert.match(approved.revision, commitId, 'Missing committed candidate revision');
   checkDistinctRunIds(stock, run);
   compareStock(suite, approved, stockCalls(suite, approved, stock), strictCalls(suite, approved, run, false).traces);
+}
+
+// Checks saved clean evidence. Enabling execution and earning fault-backed credit are separate.
+export function verifyCleanConditionEvidence(
+  approved: StockApproval, stock: BatchEvidence['stock'], run: Receipt & Pick<StrictRun, 'exchanges'>,
+) {
+  checkDistinctRunIds(stock, run);
+  assert.equal(approved.testSha256, suiteInfo('conditions').testDigest, 'Wrong pinned conditions test digest');
+  checkStockReceipt(approved, stock);
+  const baseline = accountConditionObservations(stock, 'stock');
+  const { callLines, collected, selected, outside, phaseCount } = accountConditionObservations(run);
+  verifyOrderedConditionCalls(baseline.callLines, callLines, run.exchanges);
+  return { collected, selected, outside, phaseCount, calls: callLines.length };
 }

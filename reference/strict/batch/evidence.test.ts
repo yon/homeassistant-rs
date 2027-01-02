@@ -391,13 +391,13 @@ for (const reuse of ['caught Core', 'caught binding', 'second fault'] as const) 
 }
 
 for (const [suite, reason] of [
-  ['conditions', 'Batch suite conditions is registered but not yet enabled'],
+  ['constructor', 'Unknown batch suite'],
   ['conditions-typo', 'Unknown batch suite'],
 ] as const) {
   test(`the clean verifier refuses ${suite} before reading the receipt`, () => {
     const { approved, stock, clean } = fixture();
     // Keep the agreeing unit observations and raw calls, minus the catalog.
-    // A suite without a catalog must still be executable before comparison.
+    // A runtime choice must be supported before any evidence is read.
     const withoutCatalog = { ...clean, exchanges: clean.exchanges.slice(1) };
     let reads = 0;
     const receipt = {
