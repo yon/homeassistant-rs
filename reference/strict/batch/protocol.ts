@@ -1,11 +1,29 @@
 import { strict as assert } from 'node:assert';
-import type { Call, Observation, Reply, Result } from './evidence';
+import type { Call, Observation, Reply, Result, Trace } from './evidence';
 import { finiteWireNumber, parseExactJson, stringifyExactJson, wireInteger } from './exact-json';
 import { type Suite, suiteInfo } from './suites';
 import { templateArguments, templateSuccess } from './template-wire';
 import { unitSystemArgs, unitSystemResult } from './unit-system-wire';
 
 export type RecordValue = Record<string, unknown>;
+type BatchMessage = Call | Observation | Reply;
+type WireSuite = Suite | 'conditions';
+type ConditionPath = (number | string)[];
+type ConditionResult =
+  | { ok: { value: unknown; templates: { path: ConditionPath; source: string }[] } }
+  | { error: { code: 'ValidationError'; errors: { path: ConditionPath; message: string; code: string | null }[] } };
+type ConditionArgs = ReturnType<typeof conditionArguments>;
+type ConditionInvocation = Readonly<{ op: typeof conditionOperation; phase: 'call'; args: ConditionArgs }>;
+type ConditionMessage =
+  | (Omit<Extract<Call, { case_id: string }>, keyof ConditionInvocation> & ConditionInvocation)
+  | (Omit<Trace, 'result' | keyof ConditionInvocation> & ConditionInvocation & { result: ConditionResult })
+  | (Omit<Reply, 'result' | 'case_id'> & { case_id: string; result: ConditionResult })
+  | Exclude<Observation, Trace>;
+
+export const conditionOperation = 'condition.normalize';
+// Only the validated call from the wire reader can carry the original argument bytes.
+const conditionSources = new WeakMap<Call, string>();
+
 export const phases = ['setup', 'call', 'teardown'] as const;
 export const operations = ['units.convert', 'units.ratio', 'units.factory', 'units.allow_none'] as const;
 export const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
@@ -56,15 +74,108 @@ export function uuid(value: string) {
   assert.match(value, /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/, 'Invalid run id');
 }
 
+export function conditionScope({ v, run_id, case_id, seq }: RecordValue) {
+  assert.equal(v, 1, 'Unexpected condition evidence version');
+  assert(typeof run_id === 'string', 'Missing condition run id');
+  uuid(run_id);
+  assert(typeof case_id === 'string' && case_id.startsWith(`${run_id}:`), 'Wrong condition case identity');
+  const index = case_id.slice(run_id.length + 1);
+  assert(/^[1-9][0-9]*$/u.test(index), 'Invalid condition case index');
+  assert(typeof seq === 'number' && Number.isSafeInteger(seq) && seq > 0, 'Invalid condition sequence');
+  return { run_id, case_id, index, seq };
+}
+
+export function conditionArguments(args: RecordValue) {
+  shape(args, 'schema input', 'condition arguments');
+  const { schema, input } = args;
+  assert(schema === 'condition' || schema === 'conditions' || schema === 'condition_action' || schema === 'script',
+    'Unknown condition schema');
+  return { schema, input } as const;
+}
+
+function conditionPath(path: unknown): ConditionPath {
+  assert(Array.isArray(path) && path.every(part => typeof part === 'string' ||
+    (typeof part === 'number' && Number.isSafeInteger(part) && part >= 0 && !Object.is(part, -0))),
+  'Invalid condition path');
+  return path;
+}
+
+function conditionObject(value: unknown): value is RecordValue {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && !finiteWireNumber(value);
+}
+
+function conditionChild(value: unknown, part: string | number): unknown {
+  if (Array.isArray(value)) {
+    assert(typeof part === 'number' && part < value.length && Object.hasOwn(value, part),
+      'Invalid condition template array index');
+    return value[part];
+  }
+  assert(conditionObject(value) && typeof part === 'string' && Object.hasOwn(value, part),
+    'Invalid condition template member');
+  return value[part];
+}
+
+export function conditionResult(value: unknown, schema?: ConditionArgs['schema']): ConditionResult {
+  const result = object(value, 'condition result');
+  if (Object.hasOwn(result, 'ok')) {
+    shape(result, 'ok', 'condition result');
+    const success = object(result.ok, 'condition success');
+    shape(success, 'value templates', 'condition success');
+    const expectsList = schema === 'conditions' || schema === 'script';
+    const validValue = Array.isArray(success.value) ? schema === undefined || expectsList :
+      !expectsList && conditionObject(success.value);
+    assert(validValue, 'Invalid condition success value for schema');
+    assert(Array.isArray(success.templates), 'Invalid condition templates');
+    const paths = new Set<string>();
+    for (const item of success.templates) {
+      const template = object(item, 'condition template');
+      shape(template, 'path source', 'condition template');
+      const path = conditionPath(template.path);
+      const key = JSON.stringify(path);
+      assert(path.length > 0 && !paths.has(key), 'Empty or duplicate condition template path');
+      paths.add(key);
+      assert(typeof template.source === 'string', 'Invalid condition template source');
+      assert.equal(path.reduce<unknown>(conditionChild, success.value), template.source,
+        'Condition template source does not match value');
+    }
+  } else {
+    shape(result, 'error', 'condition result');
+    const error = object(result.error, 'condition error');
+    shape(error, 'code errors', 'condition error');
+    assert.equal(error.code, 'ValidationError', 'Unexpected condition error code');
+    assert(Array.isArray(error.errors) && error.errors.length > 0, 'Missing condition diagnostics');
+    const diagnostics = new Set<string>();
+    for (const item of error.errors) {
+      const diagnostic = object(item, 'condition diagnostic');
+      shape(diagnostic, 'path message code', 'condition diagnostic');
+      const path = conditionPath(diagnostic.path);
+      const { message, code } = diagnostic;
+      assert(text(message) && (code === null || typeof code === 'string'),
+        'Invalid condition diagnostic');
+      const key = JSON.stringify([path, message, code]);
+      assert(!diagnostics.has(key), 'Duplicate condition diagnostic');
+      diagnostics.add(key);
+    }
+  }
+  return result as ConditionResult;
+}
+
 function identity(value: RecordValue) {
   assert(text(value.case_id) && text(value.node_id), 'Missing case or node identity');
 }
 
-function invocation(value: RecordValue, checkedUnitInput: boolean, suite: Suite) {
+function invocation(value: RecordValue, checkedUnitInput: boolean, suite: WireSuite) {
   identity(value);
   assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq > 0, 'Invalid case sequence');
   assert(phases.some(phase => phase === value.phase), 'Invalid invocation phase');
   const args = object(value.args, 'arguments');
+  if (suite === 'conditions') {
+    assert(value.op === conditionOperation && value.phase === 'call', 'Unexpected condition invocation');
+    conditionScope(value);
+    const { schema } = conditionArguments(args);
+    if (value.kind === 'trace') conditionResult(value.result, schema);
+    return;
+  }
   if (suite === 'template') {
     assert(value.op === 'template.validate', 'Unexpected operation for template batch');
     templateArguments(args);
@@ -142,24 +253,39 @@ export function checkUnitMessage(message: unknown, runId: string): Call | Observ
   return checkMessage(message, runId, true);
 }
 
-function parseUniqueJson(source: string, integers: 'wire' | 'lossless' = 'wire', sourceKeys?: Set<string>[]): unknown {
+function parseUniqueJson(
+  source: string, integers: 'wire' | 'lossless' = 'wire', sourceKeys?: Set<string>[], capture?: { args?: string },
+): unknown {
   const value = parseExactJson(source, integers);
   // Syntax is already checked. In valid JSON, only an object key is followed
   // by a colon. Consume whole strings so punctuation inside them is ignored.
   const objects: Set<string>[] = [];
-  for (const [token, quoted, colon] of source.matchAll(/("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?|[{}]/gu)) {
+  let argsStart: number | undefined;
+  for (const match of source.matchAll(/("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?|[{}]/gu)) {
+    const [token, quoted, colon] = match;
     if (token === '{') {
       const keys = new Set<string>();
       objects.push(keys);
       sourceKeys?.push(keys);
-    }
-    else if (token === '}') objects.pop();
-    else if (colon) {
+    } else if (token === '}') {
+      if (capture && argsStart !== undefined && objects.length === 2) {
+        capture.args = source.slice(argsStart, match.index + 1);
+        argsStart = undefined;
+      }
+      objects.pop();
+    } else if (colon) {
       const keys = objects.at(-1);
       assert(keys, 'Missing JSON object for key');
       const key: string = JSON.parse(quoted);
       assert(!keys.has(key), `Duplicate JSON key ${JSON.stringify(key)}`);
       keys.add(key);
+      // Syntax and key identity are already checked; copy the complete top-level
+      // args object when its closing brace is reached, without reserializing it.
+      if (capture && objects.length === 1 && key === 'args') {
+        let start = match.index + token.length;
+        while (/[ \t\r\n]/u.test(source.charAt(start))) start += 1;
+        if (source[start] === '{') argsStart = start;
+      }
     }
   }
   return value;
@@ -197,7 +323,20 @@ export function readOrderedJson(source: string) {
   } };
 }
 
-export function readBatchMessage(line: string, runId: string, suite: Suite): Call | Observation | Reply {
+export function readBatchMessage(line: string, runId: string, suite: 'conditions'): ConditionMessage;
+export function readBatchMessage(line: string, runId: string, suite: Suite): BatchMessage;
+export function readBatchMessage(line: string, runId: string, suite: WireSuite): BatchMessage | ConditionMessage {
+  if (suite === 'conditions') {
+    const capture: { args?: string } = {};
+    const message = checkMessage(parseUniqueJson(line, 'lossless', undefined, capture), runId, false, suite);
+    if (message.kind === 'call') {
+      assert(capture.args !== undefined, 'Missing source condition arguments');
+      Object.freeze(message.args);
+      Object.freeze(message);
+      conditionSources.set(message, capture.args);
+    }
+    return message;
+  }
   if (suite === 'units') return readUnitMessage(line, runId);
   // The household shape permits wide integers only in readings. Replies
   // without an op are checked again against their paired request.
@@ -209,7 +348,9 @@ export function checkBatchMessage(message: unknown, runId: string, suite: Suite)
   return checkMessage(message, runId, suite === 'units', suite);
 }
 
-function checkMessage(message: unknown, runId: string, checkedUnitInput = false, suite: Suite = 'units'): Call | Observation | Reply {
+function checkMessage(message: unknown, runId: string, checkedUnitInput: boolean, suite: 'conditions'): ConditionMessage;
+function checkMessage(message: unknown, runId: string, checkedUnitInput?: boolean, suite?: Suite): BatchMessage;
+function checkMessage(message: unknown, runId: string, checkedUnitInput = false, suite: WireSuite = 'units'): BatchMessage | ConditionMessage {
   const value = object(message, 'wire message');
   assert(value.v === 1, 'Unexpected batch wire version');
   assert.equal(value.run_id, runId, 'Foreign run id');
@@ -225,7 +366,7 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
         assert.deepEqual(value.args, {}, 'Invalid catalog arguments');
       } else {
         invocation(value, checkedUnitInput, suite);
-        if (isTrace) result(value.result, false, suite, value.op);
+        if (isTrace && suite !== 'conditions') result(value.result, false, suite, value.op);
       }
       break;
     }
@@ -234,7 +375,10 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
       assert(value.case_id === null || text(value.case_id), 'Invalid reply case identity');
       assert(suiteInfo(suite).catalog !== null || value.case_id !== null, `Unexpected catalog reply for ${suite} batch`);
       assert(finite(value.seq) && Number.isSafeInteger(value.seq) && value.seq >= 0, 'Invalid reply sequence');
-      result(value.result, value.case_id === null, suite);
+      if (suite === 'conditions') {
+        conditionScope(value);
+        conditionResult(value.result);
+      } else result(value.result, value.case_id === null, suite);
       break;
     case 'inventory':
       shape(value, 'v run_id kind cases', 'inventory');
@@ -268,7 +412,7 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
       throw new Error('Unexpected batch wire record');
   }
   // All fields have been checked for the selected wire tag.
-  return value as Call | Observation | Reply;
+  return value as BatchMessage | ConditionMessage;
 }
 
 export function matchingReply(call: Pick<Call, 'case_id' | 'seq'>, reply: Pick<Reply, 'case_id' | 'seq'>) {
@@ -278,6 +422,11 @@ export function matchingReply(call: Pick<Call, 'case_id' | 'seq'>, reply: Pick<R
 
 export function rustRequest(call: Call, requestId: string): string {
   const { op, args } = call;
+  if (op === conditionOperation) {
+    const rawArgs = conditionSources.get(call);
+    assert(rawArgs !== undefined, 'Missing source condition arguments');
+    return `${JSON.stringify({ request_id: requestId, op }).slice(0, -1)},"args":${rawArgs}}`;
+  }
   const wideFields = op.startsWith('units.') || op === 'unit_system.reading' ? new Map([[args, 'value' as const]]) : undefined;
   return stringifyExactJson({ request_id: requestId, op, args }, wideFields);
 }
@@ -289,7 +438,11 @@ export function bindRustReply(line: string, requestId: string, call: Call): stri
   assert(header && line.endsWith('}'), 'Invalid Rust reply fields');
   assert.equal(header[1], requestId, 'Wrong Rust reply request identity');
   const rawResult = line.slice(header[0].length, -1);
-  if (call.op === 'template.validate') result(parseUniqueJson(rawResult), false, 'template');
+  if (call.op === conditionOperation) {
+    const { schema } = conditionArguments(call.args);
+    conditionResult(parseUniqueJson(rawResult, 'lossless'), schema);
+  }
+  else if (call.op === 'template.validate') result(parseUniqueJson(rawResult), false, 'template');
   else if (call.op.startsWith('scaling.')) result(parseUniqueJson(rawResult), false, 'scaling');
   else if (call.op.startsWith('unit_system.')) {
     const integers = call.op === 'unit_system.reading' ? 'lossless' : 'wire';

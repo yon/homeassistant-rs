@@ -163,10 +163,13 @@ for (const [change, expected, actual] of [
 }
 
 test('equal returned values cannot hide a wrong template location in both strict records', () => {
-  reject(({ presented, raw }) => {
-    const path = '"path":["conditions",1,"value_template"]';
-    const wrong = '"path":["conditions",0,"value_template"]';
-    presented[0] = presented[0].replace(path, wrong);
-    raw[0].replyLine = raw[0].replyLine.replace(path, wrong);
+  reject(({ stock, presented, raw }) => {
+    // An alias is plain text even if it happens to equal the template source.
+    // Both locations resolve, so only the independent stock result can tell them apart.
+    const withAlias = validResult.replace('"condition":"and",', '"condition":"and","alias":"{{ 1 }}",');
+    const wrong = withAlias.replace('"path":["conditions",1,"value_template"]', '"path":["alias"]');
+    stock[0] = stock[0].replace(validResult, withAlias);
+    presented[0] = presented[0].replace(validResult, wrong);
+    raw[0].replyLine = raw[0].replyLine.replace(validResult, wrong);
   }, /stock.*(?:result|template)/i);
 });
