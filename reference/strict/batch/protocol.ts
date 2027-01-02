@@ -142,13 +142,17 @@ export function checkUnitMessage(message: unknown, runId: string): Call | Observ
   return checkMessage(message, runId, true);
 }
 
-function parseUniqueJson(source: string, integers: 'wire' | 'lossless' = 'wire'): unknown {
+function parseUniqueJson(source: string, integers: 'wire' | 'lossless' = 'wire', sourceKeys?: Set<string>[]): unknown {
   const value = parseExactJson(source, integers);
   // Syntax is already checked. In valid JSON, only an object key is followed
   // by a colon. Consume whole strings so punctuation inside them is ignored.
   const objects: Set<string>[] = [];
   for (const [token, quoted, colon] of source.matchAll(/("(?:[^"\\]|\\.)*")([ \t\r\n]*:)?|[{}]/gu)) {
-    if (token === '{') objects.push(new Set());
+    if (token === '{') {
+      const keys = new Set<string>();
+      objects.push(keys);
+      sourceKeys?.push(keys);
+    }
     else if (token === '}') objects.pop();
     else if (colon) {
       const keys = objects.at(-1);
@@ -159,6 +163,38 @@ function parseUniqueJson(source: string, integers: 'wire' | 'lossless' = 'wire')
     }
   }
   return value;
+}
+
+export function readOrderedJson(source: string) {
+  const sourceKeys: Set<string>[] = [];
+  const value = parseUniqueJson(source, 'lossless', sourceKeys);
+  const orders = new WeakMap<object, readonly string[]>();
+  let index = 0;
+  function visit(item: unknown, record: (object: RecordValue) => readonly string[]) {
+    if (Array.isArray(item)) {
+      for (const child of item) visit(child, record);
+    } else if (item !== null && typeof item === 'object' && !finiteWireNumber(item)) {
+      const entry = object(item, 'ordered JSON object');
+      for (const name of record(entry)) visit(entry[name], record);
+    }
+  }
+  // Visit keys in source order, including numeric names that Object.keys would reorder.
+  visit(value, (entry) => {
+    const keys = [...sourceKeys[index++]];
+    orders.set(entry, keys);
+    return keys;
+  });
+  assert.equal(index, sourceKeys.length, 'Incomplete ordered JSON');
+  return { value, keyOrder(part: unknown) {
+    const keys: (readonly string[])[] = [];
+    visit(part, (entry) => {
+      const order = orders.get(entry);
+      assert(order, 'Missing source key order');
+      keys.push(order);
+      return order;
+    });
+    return keys;
+  } };
 }
 
 export function readBatchMessage(line: string, runId: string, suite: Suite): Call | Observation | Reply {
@@ -235,7 +271,7 @@ function checkMessage(message: unknown, runId: string, checkedUnitInput = false,
   return value as Call | Observation | Reply;
 }
 
-export function matchingReply(call: Call, reply: Reply) {
+export function matchingReply(call: Pick<Call, 'case_id' | 'seq'>, reply: Pick<Reply, 'case_id' | 'seq'>) {
   assert.equal(reply.case_id, call.case_id, 'Wrong reply case identity');
   assert.equal(reply.seq, call.seq, 'Wrong reply sequence');
 }
