@@ -6,7 +6,7 @@ import pin from '../../manifest.json';
 import type { CohortCase } from './cohort';
 import { sha256 } from './evidence';
 import { stageConditionBindings } from './stock';
-import { type Suite, selectExecutableSuite, selectSuite, suiteInfo } from './suites';
+import { type Suite, selectExecutableSuite, type selectSuite, suiteInfo } from './suites';
 
 const trusted = (...parts: string[]) => join(import.meta.dir, ...parts);
 const core = 'crates/ha-core';
@@ -59,7 +59,7 @@ function pytestBindingBytes(file: string) {
 
 type RegisteredSuite = ReturnType<typeof selectSuite>;
 
-function stagePytestBindings(dir: string, suite: Exclude<RegisteredSuite, 'conditions'>) {
+function stagePytestBindings(dir: string, suite: Exclude<Suite, 'conditions'>) {
   const fileName = { units: 'unit_conversion.py', template: 'template_binding.py', scaling: 'scaling_binding.py', 'unit-system': 'unit_system_binding.py' }[suite];
   const files = ['plugin.py', fileName];
   if (suite === 'unit-system') files.push('unit-system-plan.json');
@@ -70,8 +70,9 @@ function stagePytestBindings(dir: string, suite: Exclude<RegisteredSuite, 'condi
   }));
 }
 
-export function stagePytestInputs(dir: string, stockCore: string, suite: RegisteredSuite) {
-  const { target, testDigest } = suiteInfo(selectSuite(suite));
+export function stagePytestInputs(dir: string, stockCore: string, requested: RegisteredSuite) {
+  const suite = selectExecutableSuite(requested);
+  const { target, testDigest } = suiteInfo(suite);
   const test = git(stockCore, 'show', `${pin.commit}:${target}`);
   assert.equal(sha256(test), testDigest, 'Wrong pinned upstream test digest');
   const lock = readFileSync(trusted('../../requirements.lock'), 'utf8');
@@ -90,7 +91,7 @@ export function stagePytestInputs(dir: string, stockCore: string, suite: Registe
 }
 
 export function buildPytest(dir: string, stockCore: string, suite: Suite) {
-  const { target, testDigest, binding } = stagePytestInputs(dir, stockCore, selectExecutableSuite(suite));
+  const { target, testDigest, binding } = stagePytestInputs(dir, stockCore, suite);
   return { image: build(dir, 'python', { test: testDigest, lock: pin.lockSha256 }, ['--build-arg', `TEST_TARGET=${target}`]), binding };
 }
 

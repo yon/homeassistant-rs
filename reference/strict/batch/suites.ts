@@ -1,5 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { conditionsCohort, conditionsTarget } from './conditions-cohort';
+import { entityHelpersCohort } from './entity-helpers-cohort';
+
+const configValidationTestDigest = 'e8cebb6a3656c41a3dee9239581f2fc866b1abe0641cc39f91f867482407059a';
 
 const suites = {
   units: {
@@ -30,8 +33,14 @@ const suites = {
   conditions: {
     status: 'executable',
     target: conditionsTarget,
-    testDigest: 'e8cebb6a3656c41a3dee9239581f2fc866b1abe0641cc39f91f867482407059a',
+    testDigest: configValidationTestDigest,
     cases: conditionsCohort.length, metadata: 0, calls: 303, coreProbe: 'homeassistant.config', catalog: null, cohort: conditionsCohort,
+  },
+  'entity-helpers': {
+    status: 'registered-disabled',
+    target: conditionsTarget,
+    testDigest: configValidationTestDigest,
+    cases: entityHelpersCohort.length, metadata: 0, catalog: null, cohort: entityHelpersCohort,
   },
 } as const;
 
