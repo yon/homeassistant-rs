@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { type CohortCase, enrolled, membershipInput, membershipTuple, verifyCohortInventory, verifyMembershipCalls } from './cohort';
 import { finiteFloat } from './exact-json';
 import { checkBatchMessage, finite, matchingReply, object, phases, readBatchMessage, readMessage, result, uuid } from './protocol';
-import { type Suite, suiteInfo } from './suites';
+import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
 export type Phase = 'setup' | 'call' | 'teardown';
 export type Result = { ok: unknown } | { error: { code: string; detail: string } };
@@ -101,12 +101,18 @@ export function checkSharedFault(fault: FaultExpectation, traces: readonly Trace
   assert.deepEqual(shared.changed, fault.changed, 'Shared production fault must change both results identically');
 }
 
+const approvedSuite = (approved: BatchEvidence['approved']) => selectExecutableSuite(approved.suite ?? 'units');
+
 export function checkStock(approved: BatchEvidence['approved'], stock: BatchEvidence['stock']) {
+  return stockCalls(approvedSuite(approved), approved, stock);
+}
+
+function stockCalls(suite: Suite, approved: BatchEvidence['approved'], stock: BatchEvidence['stock']) {
   assert.equal(stock.upstream, approved.upstream, 'Wrong upstream pin');
   assert.equal(stock.testSha256, approved.testSha256, 'Wrong test digest');
   assert.equal(sha256(stock.observationJsonl), approved.stockObservationSha256, 'Wrong reviewed stock trace digest');
   uuid(stock.runId);
-  return account(approved, readObservations(stock.observationJsonl, stock.runId, 'stock', approved.suite ?? 'units'), stock.runId, stock.exitCode, false, true);
+  return account(suite, approved, readObservations(stock.observationJsonl, stock.runId, 'stock', suite), stock.runId, stock.exitCode, false, true);
 }
 
 function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict', suite: Suite) {
@@ -119,7 +125,7 @@ function readObservations(jsonl: string, runId: string, lane: 'stock' | 'strict'
   });
 }
 
-function account(approved: BatchEvidence['approved'], observations: readonly Observation[], runId: string, exitCode: number, mutant: boolean, stock = false) {
+function account(suite: Suite, approved: BatchEvidence['approved'], observations: readonly Observation[], runId: string, exitCode: number, mutant: boolean, stock = false) {
   const inventory = observations[0];
   assert(inventory?.kind === 'inventory' && inventory.cases.length > 0, 'Missing or empty inventory');
   assert(approved.cases.length > 0 && new Set(approved.cases.map(item => item.nodeId)).size === approved.cases.length,
@@ -179,10 +185,10 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
   assert.equal(end.run_id, runId, 'Foreign end record');
   assert.deepEqual(end.imports, [], 'Unexpected Python Core import');
   assert.deepEqual(end.errors, [], 'Batch reported binding errors');
-  if (approved.suite === 'template' || approved.suite === 'scaling') {
+  if (suite === 'template' || suite === 'scaling') {
     assert(calls.every(trace => 'ok' in trace.result), 'Batch evidence contains a binding error');
   }
-  if (approved.suite === 'unit-system') {
+  if (suite === 'unit-system') {
     assert(calls.every(trace => 'ok' in trace.result || trace.result.error.code !== 'BindingError'), 'Unit system evidence contains a binding error');
   }
   assert.equal(faultCases, targets.length, 'Missing designated fault case');
@@ -191,13 +197,12 @@ function account(approved: BatchEvidence['approved'], observations: readonly Obs
   return calls;
 }
 
-function strictCalls(approved: BatchEvidence['approved'], run: StrictRun, mutant: boolean) {
+function strictCalls(suite: Suite, approved: BatchEvidence['approved'], run: StrictRun, mutant: boolean) {
   uuid(run.runId);
   uuid(run.rustInstance);
   assert.match(run.pythonImage, imageId);
   assert.match(run.rustImage, imageId);
   assert.equal(run.revision, approved.revision, 'Wrong candidate revision');
-  const suite = approved.suite ?? 'units';
   const observations = run.observations.map((item) => {
     const event = checkBatchMessage(item, run.runId, suite);
     assert(event.kind !== 'call' && event.kind !== 'reply', 'Unexpected strict observation');
@@ -210,7 +215,7 @@ function strictCalls(approved: BatchEvidence['approved'], run: StrictRun, mutant
       assert.deepEqual(observed, captured[index], `Structured observation ${index + 1} differs from captured Python trace`);
     }
   }
-  const traces = account(approved, observations, run.runId, run.exitCode, mutant);
+  const traces = account(suite, approved, observations, run.runId, run.exitCode, mutant);
   const { catalog } = suiteInfo(suite);
   const offset = catalog === null ? 0 : 1;
   assert.equal(run.exchanges.length, traces.length + offset, 'Missing raw exchange or unexpected raw reply');
@@ -244,17 +249,17 @@ function verifyUnitSystemCatalog(reply: Result, expected: unknown) {
   assert.deepEqual({ enums: catalog.enums, sensor_units: sensorUnits }, expected, 'Rust catalog differs from pinned stock');
 }
 
-function membershipCases(approved: BatchEvidence['approved']) {
-  return approved.suite === 'unit-system' ? approved.cases.filter(item => item.credit === 'metadata').map(item => item.nodeId) : [];
+function membershipCases(suite: Suite, approved: BatchEvidence['approved']) {
+  return suite === 'unit-system' ? approved.cases.filter(item => item.credit === 'metadata').map(item => item.nodeId) : [];
 }
 
-function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace[], clean: readonly Trace[]) {
+function compareStock(suite: Suite, approved: BatchEvidence['approved'], stock: readonly Trace[], clean: readonly Trace[]) {
   const tolerance = new Map(approved.tolerance.map(item => [key(item.nodeId, item.seq), item]));
   const details = new Map((approved.errorDetails ?? []).map(item => [key(item.nodeId, item.seq), item.pattern]));
   assert.equal(tolerance.size, approved.tolerance.length, 'Duplicate tolerance');
   assert.equal(details.size, approved.errorDetails?.length ?? 0, 'Duplicate asserted detail policy');
   assert.equal(clean.length, stock.length, 'Missing stock or strict calls');
-  const membership = new Set(membershipCases(approved));
+  const membership = new Set(membershipCases(suite, approved));
   for (const node of membership) verifyMembershipCalls(stock.filter(row => row.node_id === node), clean.filter(row => row.node_id === node));
   const orderedStock = stock.filter(row => !membership.has(row.node_id));
   const orderedClean = clean.filter(row => !membership.has(row.node_id));
@@ -265,7 +270,7 @@ function compareStock(approved: BatchEvidence['approved'], stock: readonly Trace
     assert.deepEqual(callFields(actual), callFields(expected), `Stock case, phase, order or input mismatch: ${id}`);
     const left = expected.result;
     const right = actual.result;
-    if (approved.suite === 'template' || approved.suite === 'scaling') {
+    if (suite === 'template' || suite === 'scaling') {
       assert.deepEqual(right, left, `Wrong exact stock result: ${id}`);
       continue;
     }
@@ -320,18 +325,19 @@ function verifyMembershipFault(clean: readonly Trace[], mutant: readonly Trace[]
 }
 
 export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvidence): BatchVerdict {
+  const suite = approvedSuite(approved);
   assert.match(approved.revision, commitId, 'Missing committed candidate revision');
   assert(new Set([stock.runId, clean.runId, fault.runId]).size === 3, 'Reused run id');
   assert.notEqual(clean.rustInstance, fault.rustInstance, 'Reused Rust process');
   assert.equal(clean.pythonImage, fault.pythonImage, 'Changed pytest image in fault run');
   assert.notEqual(clean.rustImage, fault.rustImage, 'Reused clean image as mutant image');
-  const baseline = checkStock(approved, stock);
+  const baseline = stockCalls(suite, approved, stock);
   checkSharedFault(approved.fault, baseline);
-  const good = strictCalls(approved, clean, false);
-  compareStock(approved, baseline, good.traces);
-  const broken = strictCalls(approved, fault, true);
+  const good = strictCalls(suite, approved, clean, false);
+  compareStock(suite, approved, baseline, good.traces);
+  const broken = strictCalls(suite, approved, fault, true);
   assert.deepEqual(broken.catalog, good.catalog, 'Unexpected change to the peer catalog');
-  const membership = new Set(membershipCases(approved));
+  const membership = new Set(membershipCases(suite, approved));
   const targets = faultTargets(approved.fault);
   let changed = 0;
   for (const node of membership) {
@@ -353,7 +359,7 @@ export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvid
     assert.deepEqual(callFields(mutant), callFields(original), `Fault changed case, phase, order or inputs: ${id}`);
     const target = targetByCall.get(id);
     if (target) {
-      result(target.changed, false, approved.suite, original.op);
+      result(target.changed, false, suite, original.op);
       assert(!isDeepStrictEqual(original.result, mutant.result), `Mutant result did not change: ${id}`);
       assert.deepEqual(mutant.result, target.changed, `Wrong mutant result: ${id}`);
       changed += 1;
@@ -368,7 +374,8 @@ export function verifyBatchEvidence({ approved, stock, clean, fault }: BatchEvid
 }
 
 export function verifyCleanBatch(approved: BatchEvidence['approved'], stock: BatchEvidence['stock'], run: StrictRun) {
+  const suite = approvedSuite(approved);
   assert.match(approved.revision, commitId, 'Missing committed candidate revision');
   assert.notEqual(stock.runId, run.runId, 'Reused run id');
-  compareStock(approved, checkStock(approved, stock), strictCalls(approved, run, false).traces);
+  compareStock(suite, approved, stockCalls(suite, approved, stock), strictCalls(suite, approved, run, false).traces);
 }

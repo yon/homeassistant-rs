@@ -5,6 +5,7 @@ import {
   type Phase, type PhaseReport, type Reply, type Result, type Trace, checkSharedFault, verifyBatchEvidence, verifyCleanBatch,
 } from './evidence';
 import { readUnitMessage } from './protocol';
+import type { Suite } from './suites';
 
 const file = 'tests/util/test_unit_conversion.py';
 const catalogNode = `${file}::test_all_converters[AreaConverter]`;
@@ -334,6 +335,28 @@ test('a clean receipt cannot use the stock run identity even if all its records 
   const replay = { ...clean, ...wire(stock.runId, numeric(55.5555555)), runId: stock.runId };
   expect(() => verifyCleanBatch(approved, stock, replay)).toThrow(/reused run id/i);
 });
+
+for (const [suite, reason] of [
+  ['conditions', 'Batch suite conditions is registered but not yet enabled'],
+  ['conditions-typo', 'Unknown batch suite'],
+] as const) {
+  test(`the clean verifier refuses ${suite} before reading the receipt`, () => {
+    const { approved, stock, clean } = fixture();
+    // Keep the agreeing unit observations and raw calls, minus the catalog.
+    // A suite without a catalog must still be executable before comparison.
+    const withoutCatalog = { ...clean, exchanges: clean.exchanges.slice(1) };
+    let reads = 0;
+    const receipt = {
+      ...stock,
+      get observationJsonl() {
+        reads += 1;
+        return stock.observationJsonl;
+      },
+    };
+    expect(() => verifyCleanBatch({ ...approved, suite: suite as Suite }, receipt, withoutCatalog)).toThrow(reason);
+    expect(reads).toBe(0);
+  });
+}
 
 // The frozen pinned AreaConverter same-unit trace returns integer 2. Edit
 // only the JSON token so JavaScript cannot erase the witness in the fixture.
