@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type { Call } from './evidence';
 import { type Lane, type RelayPlan, relayStrictBatch } from './relay';
 import { publishBatch } from './run';
+import type { Suite } from './suites';
 
 const plan: RelayPlan = {
   runId: '00000000-0000-4000-8000-000000000001',
@@ -99,6 +100,33 @@ function harness(disruption?: Disruption) {
   };
   return { launch, launches, events, stopped, prompts, raw };
 }
+
+for (const [suite, reason] of [
+  ['conditions', 'Batch suite conditions is registered but not yet enabled'],
+  ['conditions-typo', 'Unknown batch suite'],
+] as const) {
+  test(`the relay rejects ${suite} before invoking any callback`, async () => {
+    const child = harness();
+    const recorded: string[] = [];
+    // A direct JavaScript caller can supply a suite outside the TypeScript union.
+    const message = await relayStrictBatch({ ...plan, suite: suite as Suite }, child.launch,
+      ({ requestLine }) => { recorded.push(requestLine); })
+      .then(() => 'Resolved a run', (error: Error) => error.message);
+    expect({ message, launches: child.launches, recorded }).toEqual({ message: reason, launches: [], recorded: [] });
+  });
+}
+
+test('the relay uses the checked suite even if a launcher changes the plan to another executable suite', async () => {
+  const child = harness();
+  const supplied = { ...plan, suite: 'units' as Suite };
+  const completed = await relayStrictBatch(supplied, (role, image) => {
+    if (role === 'pytest') supplied.suite = 'scaling';
+    return child.launch(role, image);
+  }, () => {});
+  expect(child.launches).toEqual([`pytest ${plan.pythonImage}`, `rust ${plan.rustImage}`]);
+  expect(completed.exchanges.map(exchange => exchange.requestLine)).toEqual(requestLines);
+  expect(completed.exitCode).toBe(0);
+});
 
 test('the actual Rust writes contain only the operation, arguments and a fresh opaque identity', async () => {
   const acrossAttempts = new Set<string>();

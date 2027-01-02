@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import type { Readable } from 'node:stream';
-import { suiteInfo } from './suites';
+import { selectExecutableSuite, suiteInfo } from './suites';
 import type { Launch, RelayPlan } from './relay';
 
 const isolated = ['run', '--pull=never', '--rm', '--network=none', '--read-only', '--cap-drop=ALL',
@@ -75,7 +75,7 @@ async function* lines(stream: Readable) {
 }
 
 export function launchContainers(plan: RelayPlan, control?: Control): Launch {
-  const { target, coreProbe } = suiteInfo(plan.suite ?? 'units');
+  const { target, coreProbe } = suiteInfo(selectExecutableSuite(plan.suite ?? 'units'));
   return (role, image) => {
     const name = role === 'pytest' ? `batch-pytest-${plan.runId}` : `batch-rust-${plan.rustInstance}`;
     const args = role === 'pytest' ? ['--lane', 'strict', '--run-id', plan.runId, '--root', '/case', '--', target] : [];

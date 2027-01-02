@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import pin from '../../manifest.json';
 import type { CohortCase } from './cohort';
 import { sha256 } from './evidence';
-import { type Suite, selectSuite, suiteInfo } from './suites';
+import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
 const trusted = (...parts: string[]) => join(import.meta.dir, ...parts);
 const core = 'crates/ha-core';
@@ -46,7 +46,7 @@ function pytestBindingBytes(file: string) {
 }
 
 export function buildPytest(dir: string, stockCore: string, suite: Suite) {
-  const { target, testDigest } = suiteInfo(suite);
+  const { target, testDigest } = suiteInfo(selectExecutableSuite(suite));
   const test = git(stockCore, 'show', `${pin.commit}:${target}`);
   assert.equal(sha256(test), testDigest, 'Wrong pinned upstream test digest');
   const lock = readFileSync(trusted('../../requirements.lock'), 'utf8');
@@ -81,7 +81,7 @@ export function applyMutation(path: string, source: string, mutation: Mutation, 
 }
 
 export function buildRust(dir: string, candidate: string, revision: string, suite: Suite, mutation?: Mutation) {
-  const adapterFile = { units: 'units.rs', template: 'template.rs', scaling: 'scaling.rs', 'unit-system': 'unit_system.rs' }[selectSuite(suite)];
+  const adapterFile = { units: 'units.rs', template: 'template.rs', scaling: 'scaling.rs', 'unit-system': 'unit_system.rs' }[selectExecutableSuite(suite)];
   const trustedWorkspace = readFileSync(trusted('../../../Cargo.toml'), 'utf8');
   assert.equal(git(candidate, 'show', `${revision}:Cargo.toml`).toString(), trustedWorkspace, 'Candidate changed workspace dependencies');
   stage(dir, 'Cargo.toml', trustedWorkspace.replace(/members = \[[^\]]*\]/, 'members = ["crates/ha-core"]'));
