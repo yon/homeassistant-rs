@@ -6,6 +6,8 @@ import { finiteFloat } from './exact-json';
 import { checkBatchMessage, finite, matchingReply, object, phases, readBatchMessage, readMessage, result, uuid } from './protocol';
 import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
 
+export { verifyOrderedConditionCalls } from './condition-evidence';
+
 export type Phase = 'setup' | 'call' | 'teardown';
 export type Result = { ok: unknown } | { error: { code: string; detail: string } };
 export type Failure = { type: string; path: string; line: number };

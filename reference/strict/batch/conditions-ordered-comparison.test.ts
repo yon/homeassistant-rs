@@ -1,0 +1,148 @@
+import { expect, test } from 'bun:test';
+import { strict as assert } from 'node:assert';
+import * as evidence from './evidence';
+
+// Compare saved calls only. Registered conditions must stay unavailable to the runner.
+// The lines stay serialized through the comparison boundary so source field order is visible.
+type Compare = (stock: readonly string[], presented: readonly string[], raw: readonly evidence.Exchange[]) => void;
+
+function comparison(): Compare {
+  const compare: unknown = Reflect.get(evidence, 'verifyOrderedConditionCalls');
+  assert(typeof compare === 'function', 'Missing shared ordered condition comparison');
+  return compare as Compare;
+}
+
+const stockId = '7e0a8f8e-994f-4610-aa33-a212f87c3560';
+const strictId = '45d4dee1-63fb-4567-85e1-b284642a7c9a';
+const file = 'tests/helpers/test_config_validation.py';
+
+// Two complete long/short pairs from the pinned 2026.12.4 stock, presented and
+// raw captures. Keep the captured source order and values. The raw peer's
+// diagnostic member names arrive in a different order from Python's.
+const validChildren = '[{"condition":"state","entity_id":"light.a","state":"on"},{"condition":"template","value_template":"{{ 1 }}"}]';
+const invalidChildren = '[{"condition":"template","value_template":"{{ bad"},{"condition":"state","entity_id":"light.a"}]';
+const longOr = `{"condition":"or","conditions":${invalidChildren}}`;
+const validResult = '{"ok":{"value":{"condition":"and","conditions":[{"condition":"state","entity_id":["light.a"],"state":"on","match":"all"},{"condition":"template","value_template":"{{ 1 }}"}]},"templates":[{"path":["conditions",1,"value_template"],"source":"{{ 1 }}"}]}}';
+
+function invalidResult(key: string, raw = false, reversed = false): string {
+  const path = (suffix: string) => `["${key}",${suffix}]`;
+  const diagnostic = (where: string, message: string, code: string | null) => raw
+    ? `{"code":${JSON.stringify(code)},"message":${JSON.stringify(message)},"path":${where}}`
+    : `{"path":${where},"message":${JSON.stringify(message)},"code":${JSON.stringify(code)}}`;
+  const entries = [
+    diagnostic(path('0,"value_template"'), "invalid template (TemplateSyntaxError: unexpected end of template, expected 'end of print statement'.)", null),
+    diagnostic(path('1,"state"'), 'required key not provided', 'required'),
+  ];
+  return `{"error":{"code":"ValidationError","errors":[${(reversed ? entries.toReversed() : entries).join(',')}]}}`;
+}
+
+function fixture() {
+  const samples = [
+    [363, 'test_condition_shorthand_same_as_long_form[and-children-condition]', 1, `{"and":${validChildren}}`, validResult, validResult],
+    [363, 'test_condition_shorthand_same_as_long_form[and-children-condition]', 2,
+      `{"condition":"and","conditions":${validChildren}}`, validResult, validResult],
+    [425, 'test_condition_shorthand_invalid_same_as_long_form[or-invalid_children-condition]', 1,
+      `{"or":${invalidChildren}}`, invalidResult('or'), invalidResult('or', true)],
+    [425, 'test_condition_shorthand_invalid_same_as_long_form[or-invalid_children-condition]', 2,
+      longOr, invalidResult('conditions'), invalidResult('conditions', true)],
+  ] as const;
+  const stock: string[] = [];
+  const presented: string[] = [];
+  const raw: evidence.Exchange[] = [];
+  for (const [index, suffix, seq, input, result, rawResult] of samples) {
+    const scope = (run_id: string) => ({ v: 1, run_id, case_id: `${run_id}:${index}`, seq });
+    const invocation = (runId: string, kind: 'call' | 'trace') =>
+      `${JSON.stringify({ ...scope(runId), kind, node_id: `${file}::${suffix}`, phase: 'call', op: 'condition.normalize' }).slice(0, -1)},"args":{"schema":"condition","input":${input}}`;
+    stock.push(`${invocation(stockId, 'trace')},"result":${result}}`);
+    presented.push(`${invocation(strictId, 'trace')},"result":${result}}`);
+    raw.push({
+      requestLine: `${invocation(strictId, 'call')}}`,
+      replyLine: `${JSON.stringify({ ...scope(strictId), kind: 'reply' }).slice(0, -1)},"result":${rawResult}}`,
+    });
+  }
+  return { stock, presented, raw };
+}
+
+type Receipt = ReturnType<typeof fixture>;
+function reject(edit: (receipt: Receipt) => void, reason: RegExp) {
+  // An unavailable comparator must fail the test, even for rejection cases.
+  const compare = comparison();
+  const receipt = fixture();
+  edit(receipt);
+  expect(() => compare(receipt.stock, receipt.presented, receipt.raw)).toThrow(reason);
+}
+
+test('ordered condition calls accept both captured forms and preserve raw and presented results', () => {
+  const { stock, presented, raw } = fixture();
+  comparison()(stock, presented, raw);
+});
+
+test('a passing condition case cannot omit its second call from both strict records', () => {
+  reject(({ presented, raw }) => {
+    presented.pop();
+    raw.pop();
+  }, /(?:missing|count).*calls/i);
+});
+
+test('a presented condition call without a raw exchange is incomplete', () => {
+  reject(({ raw }) => { raw.pop(); }, /(?:missing|count).*raw/i);
+});
+
+for (const lane of ['raw', 'presented', 'both'] as const) {
+  test(`the long condition call cannot precede the short call in ${lane}`, () => {
+    reject(({ presented, raw }) => {
+      // The first two calls return the same value. Move complete exchanges, not replies.
+      if (lane !== 'presented') [raw[0], raw[1]] = [raw[1], raw[0]];
+      if (lane !== 'raw') [presented[0], presented[1]] = [presented[1], presented[0]];
+    }, /(?:order|sequence)/i);
+  });
+
+  test(`whole condition cases cannot trade places in ${lane}`, () => {
+    reject(({ presented, raw }) => {
+      if (lane !== 'presented') raw.push(...raw.splice(0, 2));
+      if (lane !== 'raw') presented.push(...presented.splice(0, 2));
+    }, /(?:order|sequence)/i);
+  });
+}
+
+test('identical results cannot hide raw replies attached to the wrong call', () => {
+  reject(({ raw }) => {
+    // The short and long valid calls return the same value but have different sequence IDs.
+    [raw[0].replyLine, raw[1].replyLine] = [raw[1].replyLine, raw[0].replyLine];
+  }, /(?:raw|reply).*(?:identity|scope|seq)|(?:identity|scope|seq).*(?:raw|reply)/i);
+});
+
+test('three empty condition records cannot be accepted as a comparison', () => {
+  const compare = comparison();
+  expect(() => compare([], [], [])).toThrow(/(?:empty|missing|no).*(?:calls|evidence)/i);
+});
+
+for (const lane of ['raw', 'presented', 'both'] as const) {
+  test(`ordered condition comparison rejects reordered diagnostics in ${lane}`, () => {
+    reject(({ presented, raw }) => {
+      if (lane !== 'presented') {
+        raw[3].replyLine = raw[3].replyLine.replace(invalidResult('conditions', true), invalidResult('conditions', true, true));
+      }
+      if (lane !== 'raw') presented[3] = presented[3].replace(invalidResult('conditions'), invalidResult('conditions', false, true));
+    }, lane === 'both' ? /stock.*(?:result|diagnostic)/i : /raw.*presented|presented.*raw/i);
+  });
+}
+
+for (const lane of ['raw', 'presented', 'both'] as const) {
+  test(`ordered condition comparison rejects reordered source fields in ${lane}`, () => {
+    const reversed = `{"conditions":${invalidChildren},"condition":"or"}`;
+    reject(({ presented, raw }) => {
+      if (lane !== 'presented') raw[3].requestLine = raw[3].requestLine.replace(longOr, reversed);
+      if (lane !== 'raw') presented[3] = presented[3].replace(longOr, reversed);
+    }, /(?:source|input).*order|order.*(?:source|input)/i);
+  });
+}
+
+test('equal returned values cannot hide a wrong template location in both strict records', () => {
+  reject(({ presented, raw }) => {
+    const path = '"path":["conditions",1,"value_template"]';
+    const wrong = '"path":["conditions",0,"value_template"]';
+    presented[0] = presented[0].replace(path, wrong);
+    raw[0].replyLine = raw[0].replyLine.replace(path, wrong);
+  }, /stock.*(?:result|template)/i);
+});
