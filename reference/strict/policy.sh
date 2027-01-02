@@ -7,7 +7,10 @@ head=${2:?expected head SHA}
 
 # Compare complete subtree entries, including type and mode. A missing path
 # changes the listing; failure to read a tree must stop the check.
-implementation=(crates/ha-core/src crates/ha-core/Cargo.toml Cargo.toml)
+implementation=(
+  crates/ha-core/src crates/ha-core/Cargo.toml Cargo.toml
+  crates/ha-{automation,event-bus,script,service-registry,state-store,template}/{src,Cargo.toml}
+)
 checker=(reference .github/workflows crates/ha-core/examples Makefile)
 base_code=$(git ls-tree "$base" -- "${implementation[@]}")
 head_code=$(git ls-tree "$head" -- "${implementation[@]}")

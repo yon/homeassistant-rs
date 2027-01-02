@@ -11,12 +11,28 @@ git(['init', '--bare', '-q']);
 const original = git(['hash-object', '-w', '--stdin'], 'original');
 const edited = git(['hash-object', '-w', '--stdin'], 'edited');
 const implementation = ['crates/ha-core/src/nested/state.rs', 'crates/ha-core/Cargo.toml', 'Cargo.toml'];
+const conditionInputs = [
+  'crates/ha-automation/Cargo.toml',
+  'crates/ha-automation/src/condition/config/parse.rs',
+  'crates/ha-event-bus/Cargo.toml',
+  'crates/ha-event-bus/src/lib.rs',
+  'crates/ha-script/Cargo.toml',
+  'crates/ha-script/src/action/config.rs',
+  'crates/ha-service-registry/Cargo.toml',
+  'crates/ha-service-registry/src/lib.rs',
+  'crates/ha-state-store/Cargo.toml',
+  'crates/ha-state-store/src/lib.rs',
+  'crates/ha-template/Cargo.toml',
+  'crates/ha-template/src/draft/syntax.rs',
+];
 const checker = ['reference/strict/policy.sh', '.github/workflows/strict-policy.yml', 'crates/ha-core/examples/state_dict.rs', 'Makefile'];
 const unrelated = 'crates/ha-core/README.md';
+const templateTest = 'crates/ha-template/tests/draft_call_syntax.rs';
 
-function tree(changed: string[], removed?: string) {
+function tree(changed: string[], { added, removed }: { added?: string; removed?: string } = {}) {
   git(['read-tree', '--empty']);
-  const entries = [...implementation, ...checker, unrelated].filter(path => path !== removed)
+  const entries = [...implementation, ...conditionInputs, ...checker, unrelated, templateTest, ...(added ? [added] : [])]
+    .filter(path => path !== removed)
     .map(path => `100644 ${changed.includes(path) ? edited : original}\t${path}\n`);
   git(['update-index', '--index-info'], entries.join(''));
   return git(['write-tree']);
@@ -27,7 +43,7 @@ function check(head: string) {
 }
 
 test('allow unchanged trees, unrelated edits and changes to only one side', () => {
-  for (const changes of [[], [unrelated], [...implementation, unrelated], [...checker, unrelated]]) {
+  for (const changes of [[], [unrelated], [...implementation, ...conditionInputs, unrelated], [...checker, unrelated]]) {
     expect(check(tree(changes)).status).toBe(0);
   }
 });
@@ -40,9 +56,25 @@ for (const source of implementation) {
     });
   }
 }
+for (const input of conditionInputs) {
+  test(`reject ${input} with ${checker[0]}`, () => {
+    const result = check(tree([input, checker[0]]));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('separate pull requests');
+  });
+}
+test('reject adding a nested condition source file alongside a checker change', () => {
+  const added = 'crates/ha-automation/src/condition/config/nested/operand.rs';
+  const result = check(tree([checker[0]], { added }));
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('separate pull requests');
+});
+test('allow changing the template integration test alongside the checker', () => {
+  expect(check(tree([checker[0], templateTest])).status).toBe(0);
+});
 test('deleting the policy or implementation still counts as a change', () => {
-  expect(check(tree([implementation[0]], checker[0])).status).toBe(1);
-  expect(check(tree([checker[1]], implementation[0])).status).toBe(1);
+  expect(check(tree([implementation[0]], { removed: checker[0] })).status).toBe(1);
+  expect(check(tree([checker[1]], { removed: implementation[0] })).status).toBe(1);
 });
 test('unavailable tree data fails closed', () => {
   expect(check('f'.repeat(40)).status).not.toBe(0);
