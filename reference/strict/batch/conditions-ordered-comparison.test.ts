@@ -138,6 +138,30 @@ for (const lane of ['raw', 'presented', 'both'] as const) {
   });
 }
 
+test('ordered condition comparison rejects reordered numeric keys inside a source array', () => {
+  // Replace the captured children with a synthetic nested object whose keys JSON.parse would reorder.
+  reject(({ stock, presented, raw }) => {
+    stock[0] = stock[0].replace(validChildren, '[{"2":1,"1":2}]');
+    presented[0] = presented[0].replace(validChildren, '[{"1":2,"2":1}]');
+    raw[0].requestLine = raw[0].requestLine.replace(validChildren, '[{"1":2,"2":1}]');
+  }, /Wrong presented source input order/);
+});
+
+for (const [change, expected, actual] of [
+  ['rounding an integer above the safe integer limit', '9007199254740993', '9007199254740992'],
+  ['changing a whole float to an integer', '20.0', '20'],
+] as const) {
+  test(`ordered condition comparison rejects ${change} in both strict results`, () => {
+    // Edit only the captured result. Keep the tokens as text so JavaScript cannot round them first.
+    const result = (token: string) => validResult.replace('"state":"on"', `"state":${token}`);
+    reject(({ stock, presented, raw }) => {
+      stock[0] = stock[0].replace(validResult, result(expected));
+      presented[0] = presented[0].replace(validResult, result(actual));
+      raw[0].replyLine = raw[0].replyLine.replace(validResult, result(actual));
+    }, /Wrong stock result/);
+  });
+}
+
 test('equal returned values cannot hide a wrong template location in both strict records', () => {
   reject(({ presented, raw }) => {
     const path = '"path":["conditions",1,"value_template"]';
