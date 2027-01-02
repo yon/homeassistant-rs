@@ -1,10 +1,11 @@
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import pin from '../../manifest.json';
+import { conditionsCohort } from './conditions-cohort';
 import { sha256 } from './evidence';
-import { type Suite, selectExecutableSuite, suiteInfo } from './suites';
+import { type Suite, selectExecutableSuite, type selectSuite, suiteInfo } from './suites';
 
 const upstream = 'https://github.com/home-assistant/core.git';
 const lockPath = join(import.meta.dir, '../../requirements.lock');
@@ -13,6 +14,26 @@ const templateExtras = {
   path: join(import.meta.dir, 'template-stock-extras.lock'),
   sha256: '468028718ed1150a06e009b3f6fae7aefe4c27eb082c9679fdcbceeb2abcdb0e',
 };
+
+export function stageConditionBindings(dir: string) {
+  const cohort = conditionsCohort.map(({ nodeId, credit }) => ({ nodeId, credit }));
+  const files = {
+    'plugin.py': readFileSync(plugin),
+    'condition_binding.py': readFileSync(join(import.meta.dir, 'condition_binding.py')),
+    'conditions-plan.json': Buffer.from(JSON.stringify({ cohort }, null, 2) + '\n'),
+  };
+  mkdirSync(dir, { recursive: true });
+  const binding = Object.fromEntries(Object.entries(files).map(([file, bytes]) => {
+    writeFileSync(join(dir, file), bytes);
+    return [file, sha256(bytes)];
+  }));
+  return { entry: join(dir, 'plugin.py'), binding };
+}
+
+function stockPlugin(scratch: string, suite: ReturnType<typeof selectSuite>) {
+  if (suite === 'conditions') return stageConditionBindings(join(scratch, 'stock-bindings'));
+  return { entry: plugin, binding: undefined };
+}
 
 export function prepareUpstream(scratch: string) {
   const repo = join(scratch, 'upstream');
@@ -26,7 +47,8 @@ export function prepareUpstream(scratch: string) {
 }
 
 export function captureStock(scratch: string, repo: string, runId: string, suite: Suite) {
-  const { target, testDigest } = suiteInfo(selectExecutableSuite(suite));
+  const selected = selectExecutableSuite(suite);
+  const { target, testDigest } = suiteInfo(selected);
   // Never install dependencies into a caller's checkout. Materialize only the
   // independently pinned upstream commit in a new stock-only directory.
   const source = join(scratch, 'stock');
@@ -38,6 +60,7 @@ export function captureStock(scratch: string, repo: string, runId: string, suite
   assert.equal(sha256(lock), pin.lockSha256, 'Changed stock dependency lock');
   const extras = suite === 'template' ? templateExtras : undefined;
   if (extras) assert.equal(sha256(readFileSync(extras.path)), extras.sha256, 'Changed stock template extras lock');
+  const { entry, binding } = stockPlugin(scratch, selected);
   const builder = lock.split(/\n(?=\S)/).find(line => line.startsWith('setuptools=='));
   assert(builder, 'Missing pinned stock package builder');
   const builderPath = join(scratch, 'stock-builder.txt');
@@ -57,9 +80,9 @@ export function captureStock(scratch: string, repo: string, runId: string, suite
   pip('check');
   assert.equal(run(python, ['--version']).trim(), `Python ${pin.python}`);
   assert.equal(run(python, ['-IB', '-c', 'import pytest; print(pytest.__version__)']).trim(), '9.2.0');
-  const observations = run(python, ['-IB', plugin, '--lane', 'stock', '--run-id', runId, '--root', source, '--', target], {
+  const observations = run(python, ['-IB', entry, '--lane', 'stock', '--run-id', runId, '--root', source, '--', target], {
     PATH: `${venv}/bin:/usr/bin:/bin`, TMPDIR: scratch, UV_OFFLINE: '1',
   });
   assert.equal(sha256(readFileSync(test)), testDigest, 'Stock test changed during the run');
-  return { observations, extrasLockSha256: extras?.sha256 };
+  return { observations, extrasLockSha256: extras?.sha256, ...binding ? { binding } : {} };
 }

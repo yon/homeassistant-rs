@@ -1,6 +1,28 @@
 import { strict as assert } from 'node:assert';
+import { isDeepStrictEqual } from 'node:util';
 import type { Exchange } from './evidence';
 import { conditionArguments, conditionOperation, conditionResult, conditionScope, matchingReply, object, readOrderedJson, shape } from './protocol';
+
+export function orderedConditionResult(
+  result: ReturnType<typeof conditionResult> | undefined, keyOrder: ReturnType<typeof readOrderedJson>['keyOrder'],
+) {
+  // Member order matters inside the returned value, not in wire envelopes or diagnostics.
+  return { result, returnOrder: result && 'ok' in result ? keyOrder(result.ok.value) : undefined };
+}
+
+type OrderedResult = ReturnType<typeof orderedConditionResult>;
+
+export function conditionResultDifference(actual: OrderedResult, expected: OrderedResult) {
+  if (!isDeepStrictEqual(actual.result, expected.result)) return 'value';
+  if (!isDeepStrictEqual(actual.returnOrder, expected.returnOrder)) return 'order';
+  return undefined;
+}
+
+export function assertRawConditionResult(raw: OrderedResult, presented: OrderedResult, where: string) {
+  const difference = conditionResultDifference(raw, presented);
+  assert(difference !== 'value', `Raw result differs from presented result: ${where}`);
+  assert(difference !== 'order', `Raw result key order differs from presented result: ${where}`);
+}
 
 function conditionCall(line: string, kind: 'call' | 'trace') {
   const { value, keyOrder } = readOrderedJson(line);
@@ -10,8 +32,9 @@ function conditionCall(line: string, kind: 'call' | 'trace') {
   const { node_id } = record;
   assert(typeof node_id === 'string' && node_id.length > 0, 'Missing condition node id');
   const { schema, input } = conditionArguments(object(record.args, 'condition arguments'));
+  const result = kind === 'trace' ? conditionResult(record.result, schema) : undefined;
   return { ...conditionScope(record), node_id, schema, input, inputOrder: keyOrder(input),
-    result: kind === 'trace' ? conditionResult(record.result, schema) : undefined };
+    ...orderedConditionResult(result, keyOrder) };
 }
 
 // The stock inventory and case phases are checked separately from captured calls.
@@ -29,7 +52,8 @@ export function verifyOrderedConditionCalls(stock: readonly string[], presented:
     const actual = conditionCall(presented[offset], 'trace');
     const { requestLine, replyLine } = raw[offset];
     const request = conditionCall(requestLine, 'call');
-    const reply = object(readOrderedJson(replyLine).value, 'condition reply');
+    const { value, keyOrder } = readOrderedJson(replyLine);
+    const reply = object(value, 'condition reply');
     shape(reply, 'v run_id kind case_id seq result', 'condition reply');
     assert.equal(reply.kind, 'reply', 'Unexpected condition reply');
     const scope = conditionScope(reply);
@@ -57,8 +81,9 @@ export function verifyOrderedConditionCalls(stock: readonly string[], presented:
       assert.deepEqual(call.inputOrder, expected.inputOrder, `Wrong ${lane} source input order: ${where}`);
     }
     matchingReply(request, scope);
-    const rawResult = conditionResult(reply.result, request.schema);
-    assert.deepEqual(rawResult, actual.result, `Raw result differs from presented result: ${where}`);
-    assert.deepEqual(actual.result, expected.result, `Wrong stock result: ${where}`);
+    assertRawConditionResult(orderedConditionResult(conditionResult(reply.result, request.schema), keyOrder), actual, where);
+    const difference = conditionResultDifference(actual, expected);
+    assert(difference !== 'value', `Wrong stock result: ${where}`);
+    assert(difference !== 'order', `Wrong stock result key order: ${where}`);
   }
 }

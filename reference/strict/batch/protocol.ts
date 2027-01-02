@@ -93,6 +93,12 @@ export function conditionArguments(args: RecordValue) {
   return { schema, input } as const;
 }
 
+function freezeConditionInput(input: unknown): void {
+  if (input === null || typeof input !== 'object') return;
+  for (const child of Object.values(input)) freezeConditionInput(child);
+  Object.freeze(input);
+}
+
 function conditionPath(path: unknown): ConditionPath {
   assert(Array.isArray(path) && path.every(part => typeof part === 'string' ||
     (typeof part === 'number' && Number.isSafeInteger(part) && part >= 0 && !Object.is(part, -0))),
@@ -122,8 +128,9 @@ export function conditionResult(value: unknown, schema?: ConditionArgs['schema']
     const success = object(result.ok, 'condition success');
     shape(success, 'value templates', 'condition success');
     const expectsList = schema === 'conditions' || schema === 'script';
-    const validValue = Array.isArray(success.value) ? schema === undefined || expectsList :
-      !expectsList && conditionObject(success.value);
+    const validValue = Array.isArray(success.value)
+      ? (schema === undefined || expectsList) && success.value.every(conditionObject)
+      : !expectsList && conditionObject(success.value);
     assert(validValue, 'Invalid condition success value for schema');
     assert(Array.isArray(success.templates), 'Invalid condition templates');
     const paths = new Set<string>();
@@ -291,9 +298,7 @@ function parseUniqueJson(
   return value;
 }
 
-export function readOrderedJson(source: string) {
-  const sourceKeys: Set<string>[] = [];
-  const value = parseUniqueJson(source, 'lossless', sourceKeys);
+function jsonKeyOrder(value: unknown, sourceKeys: readonly Set<string>[]) {
   const orders = new WeakMap<object, readonly string[]>();
   let index = 0;
   function visit(item: unknown, record: (object: RecordValue) => readonly string[]) {
@@ -311,7 +316,7 @@ export function readOrderedJson(source: string) {
     return keys;
   });
   assert.equal(index, sourceKeys.length, 'Incomplete ordered JSON');
-  return { value, keyOrder(part: unknown) {
+  return (part: unknown) => {
     const keys: (readonly string[])[] = [];
     visit(part, (entry) => {
       const order = orders.get(entry);
@@ -320,23 +325,37 @@ export function readOrderedJson(source: string) {
       return order;
     });
     return keys;
-  } };
+  };
+}
+
+export function readOrderedJson(source: string) {
+  const sourceKeys: Set<string>[] = [];
+  const value = parseUniqueJson(source, 'lossless', sourceKeys);
+  return { value, keyOrder: jsonKeyOrder(value, sourceKeys) };
+}
+
+function readConditionMessage(line: string, runId: string, sourceKeys?: Set<string>[]) {
+  const capture: { args?: string } = {};
+  const message = checkMessage(parseUniqueJson(line, 'lossless', sourceKeys, capture), runId, false, 'conditions');
+  if (message.kind === 'call') {
+    assert(capture.args !== undefined, 'Missing source condition arguments');
+    freezeConditionInput(message.args);
+    Object.freeze(message);
+    conditionSources.set(message, capture.args);
+  }
+  return message;
+}
+
+export function readOrderedConditionMessage(line: string, runId: string) {
+  const sourceKeys: Set<string>[] = [];
+  const value = readConditionMessage(line, runId, sourceKeys);
+  return { value, keyOrder: jsonKeyOrder(value, sourceKeys) };
 }
 
 export function readBatchMessage(line: string, runId: string, suite: 'conditions'): ConditionMessage;
 export function readBatchMessage(line: string, runId: string, suite: Suite): BatchMessage;
 export function readBatchMessage(line: string, runId: string, suite: WireSuite): BatchMessage | ConditionMessage {
-  if (suite === 'conditions') {
-    const capture: { args?: string } = {};
-    const message = checkMessage(parseUniqueJson(line, 'lossless', undefined, capture), runId, false, suite);
-    if (message.kind === 'call') {
-      assert(capture.args !== undefined, 'Missing source condition arguments');
-      Object.freeze(message.args);
-      Object.freeze(message);
-      conditionSources.set(message, capture.args);
-    }
-    return message;
-  }
+  if (suite === 'conditions') return readConditionMessage(line, runId);
   if (suite === 'units') return readUnitMessage(line, runId);
   // The household shape permits wide integers only in readings. Replies
   // without an op are checked again against their paired request.

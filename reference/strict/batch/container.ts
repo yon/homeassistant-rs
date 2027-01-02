@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import type { Readable } from 'node:stream';
+import { conditionsTarget } from './conditions-cohort';
 import { selectExecutableSuite, suiteInfo } from './suites';
 import type { Launch, RelayPlan } from './relay';
 
@@ -36,6 +37,9 @@ def attempt(*args, **kwargs):
     elif driver.node == "tests/util/test_unit_system.py":
         validate = sys.modules["homeassistant.util.unit_system"].get_unit_system
         value, expected = object(), "unrepresentable unit system label: object"
+    elif driver.node == ${JSON.stringify(conditionsTarget)}:
+        validate = sys.modules["homeassistant.helpers.config_validation"].CONDITIONS_SCHEMA
+        value, expected = object(), "unrepresentable condition value: object"
     else:
         validators = sys.modules["homeassistant.components.template.validators"]
         validate = validators.string(SimpleNamespace(entity_id="test.test"), "state")

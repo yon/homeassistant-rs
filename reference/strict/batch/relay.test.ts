@@ -102,7 +102,7 @@ function harness(disruption?: Disruption) {
 }
 
 for (const [suite, reason] of [
-  ['conditions', 'Batch suite conditions is registered but not yet enabled'],
+  ['constructor', 'Unknown batch suite'],
   ['conditions-typo', 'Unknown batch suite'],
 ] as const) {
   test(`the relay rejects ${suite} before invoking any callback`, async () => {
@@ -212,4 +212,96 @@ test('a truncated attempt cannot publish fresh proof or leave a prior success in
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const conditionPlan = { ...plan, suite: 'conditions' as const };
+const conditionCase = { case_id: `${plan.runId}:1`, node_id: 'tests/helpers/test_config_validation.py::test_condition_shorthand[single]' };
+const conditionArgs = [
+  '{ "schema": "condition", "input": {"condition":"numeric_state","entity_id":"sensor.load","above":20.0} }',
+  '{ "schema": "condition", "input": {"condition":"numeric_state","entity_id":"sensor.load","above":20.0,"2":{"id":9007199254740993},"1":false} }',
+];
+const conditionResults = [
+  '{ "ok": { "value": {"condition":"numeric_state","entity_id":["sensor.load"],"above":20.0}, "templates": [] } }',
+  '{ "error": { "code":"ValidationError", "errors":[{"path":["2"],"message":"extra keys not allowed","code":"extra_keys_not_allowed"},{"path":["1"],"message":"extra keys not allowed","code":"extra_keys_not_allowed"}] } }',
+];
+const conditionCalls = conditionArgs.map((args, i) =>
+  `${JSON.stringify({ ...env, ...conditionCase, kind: 'call', seq: i + 1, phase: 'call', op: 'condition.normalize' }).slice(0, -1)},"args":${args}}`);
+
+function conditionLanes(firstResult = conditionResults[0]) {
+  const requested = conditionCalls.map(() => Promise.withResolvers<string>());
+  const delivered = conditionCalls.map(() => Promise.withResolvers<void>());
+  const events: { kind: 'request' | 'record' | 'deliver'; line: string }[] = [];
+  const stopped: string[] = [];
+  const launch = (role: 'pytest' | 'rust'): Lane => {
+    const lifecycle = { closeInput: () => {}, stop: async () => { stopped.push(role); }, exited: Promise.resolve(0) };
+    let cursor = 0;
+    if (role === 'rust') return {
+      ...lifecycle,
+      lines: (async function* () {
+        for (const [index, result] of [firstResult, conditionResults[1]].entries()) {
+          const { request_id } = JSON.parse(await requested[index].promise);
+          yield `{"request_id":${JSON.stringify(request_id)},"result":${result}}`;
+        }
+      })(),
+      write: async line => {
+        events.push({ kind: 'request', line });
+        requested[cursor++].resolve(line);
+      },
+    };
+    const phase = (name: string) => JSON.stringify({ ...env, ...conditionCase, kind: 'phase', phase: name, outcome: 'passed', xfail: false });
+    return {
+      ...lifecycle,
+      lines: (async function* () {
+        yield JSON.stringify({ ...env, kind: 'inventory', cases: [conditionCase] });
+        yield phase('setup');
+        for (const [index, call] of conditionCalls.entries()) {
+          yield call;
+          await delivered[index].promise;
+          yield `${call.replace('"kind":"call"', '"kind":"trace"').slice(0, -1)},"result":${conditionResults[index]}}`;
+        }
+        yield phase('call');
+        yield phase('teardown');
+        yield JSON.stringify({ ...env, kind: 'end', status: 0, imports: [], errors: [] });
+      })(),
+      write: async line => {
+        events.push({ kind: 'deliver', line });
+        delivered[cursor++].resolve();
+      },
+    };
+  };
+  const run = () => relayStrictBatch(conditionPlan, launch, ({ replyLine: line }) => { events.push({ kind: 'record', line }); });
+  return { events, run, stopped };
+}
+
+test('the shared relay sends exact condition arguments and records ordered Rust results before delivery', async () => {
+  const child = conditionLanes();
+  const completed = await child.run();
+  expect(completed.exchanges.map(item => item.requestLine)).toEqual(conditionCalls);
+  expect(completed.exitCode).toBe(0);
+  const ids = new Set<string>();
+  for (const [index, { replyLine }] of completed.exchanges.entries()) {
+    const line = child.events[index * 3].line;
+    const { request_id } = JSON.parse(line);
+    expect(request_id).toMatch(opaqueId);
+    expect(request_id).not.toBe(plan.runId);
+    ids.add(request_id);
+    expect(line).toBe(`{"request_id":"${request_id}","op":"condition.normalize","args":${conditionArgs[index]}}`);
+    expect(replyLine).toBe(`${JSON.stringify({ ...env, kind: 'reply', case_id: conditionCase.case_id, seq: index + 1 }).slice(0, -1)},"result":${conditionResults[index]}}`);
+    expect(child.events.slice(index * 3, index * 3 + 3)).toEqual([
+      { kind: 'request', line }, { kind: 'record', line: replyLine }, { kind: 'deliver', line: replyLine },
+    ]);
+  }
+  expect(ids.size).toBe(conditionCalls.length);
+  expect(child.events).toHaveLength(conditionCalls.length * 3);
+  expect(child.stopped).toEqual([]);
+});
+
+test.each([
+  ['malformed', '{"ok":{"value":{},"templates":null}}', /invalid condition templates/i],
+  ['unsupported', '{"error":{"code":"Unsupported","path":[],"feature":"draft"}}', /condition error/i],
+] as const)('the shared relay rejects the %s condition reply with the correct request ID before recording or delivery', async (_name, result, reason) => {
+  const child = conditionLanes(result);
+  await expect(child.run()).rejects.toThrow(reason);
+  expect(child.events.map(({ kind }) => kind)).toEqual(['request']);
+  expect(child.stopped.sort()).toEqual(['pytest', 'rust']);
 });

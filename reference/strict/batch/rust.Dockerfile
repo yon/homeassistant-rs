@@ -12,11 +12,15 @@ RUN set -eu; \
     tar -xzf /tmp/mbx.tar.gz -C /usr/local/bin mbx; \
     rm /tmp/mbx.tar.gz
 WORKDIR /build
-COPY Cargo.toml Cargo.lock ./
-COPY crates/ha-core/Cargo.toml crates/ha-core/Cargo.toml
-RUN mkdir crates/ha-core/src && touch crates/ha-core/src/lib.rs && mbx fetch --locked
-COPY crates/ha-core crates/ha-core
-RUN --network=none mbx build --frozen -p ha-core --features serde_json/raw_value --example unit_batch
+ENV MBX_REMOTE_URL=""
+# The checker supplies manifests and the reviewed lock in a separate context.
+COPY --from=rust-deps / ./
+RUN set -eu; \
+    for crate in crates/*; do mkdir "$crate/src"; touch "$crate/src/lib.rs"; done; \
+    mbx fetch --locked
+ARG RUST_PACKAGE
+COPY crates/ crates/
+RUN --network=none mbx build --frozen -p "$RUST_PACKAGE" --features serde_json/raw_value --example unit_batch
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=build /build/target/debug/examples/unit_batch /unit_batch
 USER 65534:65534

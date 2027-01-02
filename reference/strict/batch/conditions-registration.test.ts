@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { enrolled, type CohortCase, verifyCohortInventory } from './cohort';
@@ -63,17 +63,47 @@ test('the conditions registration accounts for all 550 IDs and credits exactly t
     .toThrow(/executed.*inventory/i);
 });
 
-test('the runner explicitly refuses to execute registered conditions until enabled', async () => {
+function conditionCommand(suite: string, stock: string | undefined, verify: (result: {
+  exitCode: number | null; stderr: string; stdout: string; output: string; lock: string;
+}) => void) {
   const scratch = mkdtempSync(join(tmpdir(), 'ha-conditions-registration-'));
   try {
     const output = join(scratch, 'receipt.json');
-    // The enablement guard must run before touching stock inputs.
-    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'run.ts'), '--suite', 'conditions',
-      '--candidate', join(import.meta.dir, '../../..'), '--upstream', join(scratch, 'no-upstream'), '--output', output]);
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toMatch(/conditions.*not yet enabled/i);
-    expect(await Bun.file(output).exists()).toBe(false);
+    const trace = join(scratch, 'reviewed-stock.jsonl');
+    writeFileSync(output, '{"stale":true}\n');
+    if (stock !== undefined) writeFileSync(trace, stock);
+    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, 'run.ts'), '--suite', suite,
+      '--candidate', join(import.meta.dir, '../../..'), '--upstream', join(scratch, 'no-upstream'),
+      '--stock-trace', trace, '--output', output], { timeout: 5_000 });
+    verify({ exitCode: result.exitCode, stderr: result.stderr.toString(), stdout: result.stdout.toString(),
+      output, lock: join(scratch, '.receipt.json.lock') });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+test('the condition CLI validates stock content before preparing lanes', () => {
+  const run_id = '00000000-0000-4000-8000-000000000001';
+  const unrelatedStock = `${JSON.stringify({ v: 1, kind: 'inventory', run_id, cases: [] })}\n`;
+  conditionCommand('conditions', unrelatedStock, ({ exitCode, stderr, stdout, output, lock }) => {
+    expect({ exitCode, stdout, wroteReceipt: existsSync(output), leftLock: existsSync(lock) })
+      .toEqual({ exitCode: 1, stdout: '', wroteReceipt: false, leftLock: false });
+    expect(stderr).toMatch(/wrong reviewed stock content/i);
+  });
+});
+
+test('missing condition stock leaves neither a fresh receipt nor a stale result', () => {
+  conditionCommand('conditions', undefined, ({ exitCode, stderr, stdout, output, lock }) => {
+    expect({ exitCode, stdout, wroteReceipt: existsSync(output), leftLock: existsSync(lock) })
+      .toEqual({ exitCode: 1, stdout: '', wroteReceipt: false, leftLock: false });
+    expect(stderr).toMatch(/ENOENT[^\n]*reviewed-stock\.jsonl|reviewed-stock\.jsonl[^\n]*ENOENT/i);
+  });
+});
+
+test('an unsupported CLI choice is rejected before the writer touches the output', () => {
+  conditionCommand('conditions-typo', undefined, ({ exitCode, stderr, stdout, output, lock }) => {
+    expect({ exitCode, stdout, receipt: readFileSync(output, 'utf8'), leftLock: existsSync(lock) })
+      .toEqual({ exitCode: 1, stdout: '', receipt: '{"stale":true}\n', leftLock: false });
+    expect(stderr).toMatch(/unknown batch suite/i);
+  });
 });

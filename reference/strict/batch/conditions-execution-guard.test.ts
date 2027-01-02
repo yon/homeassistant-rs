@@ -58,17 +58,31 @@ function expectRefusal(run: () => unknown, message: string) {
 }
 
 for (const [name, call] of entryPoints) {
-  test(`${name} rejects registered conditions before doing any work`, () => {
-    // Bun can pass a runtime string even though typed callers cannot.
-    expectRefusal(() => call('conditions' as Suite), 'Batch suite conditions is registered but not yet enabled');
-  });
-
-  test(`${name} rejects an unknown suite before doing any work`, () => {
-    expectRefusal(() => call('conditions-typo' as Suite), 'Unknown batch suite');
+  test.each(['conditions-typo', 'constructor'] as const)(`${name} rejects %s before doing any work`, (suite) => {
+    // JavaScript callers can supply an unsupported name, even an inherited key.
+    expectRefusal(() => call(suite as Suite), 'Unknown batch suite');
   });
 }
 
-test.each(['units', 'template', 'scaling', 'unit-system'] as const)('%s can still create a container launcher', (suite) => {
+test.each(['units', 'template', 'scaling', 'unit-system', 'conditions'] as const)('%s can create an isolated container launcher without starting it', (suite) => {
   const { effects, result, error } = observeWithoutEffects(() => launchContainers(relayPlan(suite)));
   expect({ effects, launcher: typeof result, error }).toEqual({ effects: [], launcher: 'function', error: undefined });
+});
+
+test.each([
+  ['caught-core', /name = "homeassistant\.config"/u],
+  ['caught-binding', /homeassistant\.helpers\.config_validation[\s\S]*\bCONDITIONS_SCHEMA\b/u],
+] as const)('the isolated condition launcher selects its %s pytest probe', (control, probe) => {
+  const started = new Error('Captured container command');
+  const spawn = spyOn(childProcess, 'spawn').mockImplementation(() => { throw started; });
+  try {
+    expect(() => launchContainers(relayPlan('conditions'), control)('pytest', 'unused-pytest')).toThrow(started);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const [command, args] = spawn.mock.calls[0];
+    expect(command).toBe('docker');
+    expect(args).toEqual(expect.arrayContaining(['--network=none', '--read-only', '--entrypoint', '/env/bin/python',
+      'unused-pytest', 'tests/helpers/test_config_validation.py', expect.stringMatching(probe)]));
+  } finally {
+    spawn.mockRestore();
+  }
 });

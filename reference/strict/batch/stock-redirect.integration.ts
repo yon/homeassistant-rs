@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { sha256 } from './evidence';
 import { stockContentSha256 } from './run';
 import { captureStock } from './stock';
-import { selectSuite, type Suite, suiteInfo } from './suites';
+import { selectSuite, suiteInfo } from './suites';
 import scalingPlan from './scaling-plan.json';
 import templatePlan from './template-plan.json';
 import unitPlan from './unit-plan.json';
@@ -16,7 +16,7 @@ import unitSystemPlan from './unit-system-plan.json';
 const plans = { units: unitPlan, template: templatePlan, scaling: scalingPlan, 'unit-system': unitSystemPlan };
 const plainOrjsonLoaded = 'HA_STOCK_PLAIN_ORJSON_EXECUTED';
 
-function checkRedirect(upstream: string, suite: Suite) {
+function checkRedirect(upstream: string, suite: keyof typeof plans) {
   const scratch = mkdtempSync(join(tmpdir(), 'ha-stock-redirect-'));
   try {
     const runId = randomUUID();

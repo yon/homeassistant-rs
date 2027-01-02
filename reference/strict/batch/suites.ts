@@ -28,10 +28,10 @@ const suites = {
     cases: 60, metadata: 0, calls: 87, coreProbe: 'homeassistant.core', catalog: null,
   },
   conditions: {
-    status: 'registered-disabled',
+    status: 'executable',
     target: conditionsTarget,
     testDigest: 'e8cebb6a3656c41a3dee9239581f2fc866b1abe0641cc39f91f867482407059a',
-    cases: conditionsCohort.length, metadata: 0, catalog: null, cohort: conditionsCohort,
+    cases: conditionsCohort.length, metadata: 0, calls: 303, coreProbe: 'homeassistant.config', catalog: null, cohort: conditionsCohort,
   },
 } as const;
 
