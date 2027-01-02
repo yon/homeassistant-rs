@@ -1,9 +1,10 @@
 import { strict as assert } from 'node:assert';
 import { isDeepStrictEqual } from 'node:util';
+import { assertRawConditionResult, conditionResultDifference, orderedConditionResult } from './condition-evidence';
 import { conditionsTarget } from './conditions-cohort';
 import { type Exchange, type Failure, sha256 } from './evidence';
 import { stringifyExactJson } from './exact-json';
-import { matchingReply, object, readBatchMessage, readOrderedJson, uuid } from './protocol';
+import { matchingReply, readOrderedConditionMessage, uuid } from './protocol';
 
 export type ConditionFaultName = 'defaults' | 'path' | 'operator' | 'children';
 type SourceDigests = Readonly<Record<string, string>>;
@@ -180,18 +181,13 @@ export function conditionFaultManifest(): ConditionFaultManifest {
   ] };
 }
 
-function memberOrder(line: string, field: 'args' | 'result') {
-  const { value, keyOrder } = readOrderedJson(line);
-  return keyOrder(object(value, 'condition record')[field]);
-}
-
 function stockCalls(stock: AccountedConditionRun) {
   assert(stock.callLines.length > 0, 'Missing stock condition calls');
   const seenNodes = new Set<string>();
   const seenCases = new Set<string>();
   let previous: { node_id: string; case_id: string; seq: number } | undefined;
   return stock.callLines.map(line => {
-    const trace = readBatchMessage(line, stock.runId, 'conditions');
+    const { value: trace, keyOrder } = readOrderedConditionMessage(line, stock.runId);
     assert(trace.kind === 'trace', 'Unexpected stock condition call record');
     if (trace.node_id === previous?.node_id) {
       assert.equal(trace.case_id, previous.case_id, 'Wrong stock condition case identity');
@@ -203,7 +199,7 @@ function stockCalls(stock: AccountedConditionRun) {
       seenCases.add(trace.case_id);
     }
     previous = trace;
-    return { trace, order: memberOrder(line, 'args') };
+    return { trace, order: keyOrder(trace.args), outcome: orderedConditionResult(trace.result, keyOrder) };
   });
 }
 
@@ -212,27 +208,30 @@ function changedReplies(stock: ReturnType<typeof stockCalls>, attempt: Condition
   assert.equal(callLines.length, stock.length, `${name}: missing or extra presented calls`);
   assert.equal(exchanges.length, stock.length, `${name}: missing or extra raw exchanges`);
   const changes: [nodeId: string, seq: number, resultSha256: string][] = [];
-  for (const [offset, { trace: expected, order }] of stock.entries()) {
-    const traceLine = callLines[offset];
+  for (const [offset, { trace: expected, order, outcome }] of stock.entries()) {
     const { requestLine, replyLine } = exchanges[offset];
-    const trace = readBatchMessage(traceLine, runId, 'conditions');
-    const request = readBatchMessage(requestLine, runId, 'conditions');
-    const reply = readBatchMessage(replyLine, runId, 'conditions');
+    const presented = readOrderedConditionMessage(callLines[offset], runId);
+    const rawRequest = readOrderedConditionMessage(requestLine, runId);
+    const rawReply = readOrderedConditionMessage(replyLine, runId);
+    const { value: trace } = presented;
+    const { value: request } = rawRequest;
+    const { value: reply } = rawReply;
     const where = `${name}: ${expected.node_id} #${expected.seq}`;
     assert(trace.kind === 'trace' && request.kind === 'call' && reply.kind === 'reply', `Unexpected condition exchange: ${where}`);
     const stockCase = expected.case_id.slice(expected.run_id.length);
-    for (const [lane, line, call] of [['presented', traceLine, trace], ['raw', requestLine, request]] as const) {
+    for (const [lane, call, keyOrder] of [['presented', trace, presented.keyOrder], ['raw', request, rawRequest.keyOrder]] as const) {
       assert.deepEqual([call.node_id, call.case_id.slice(runId.length), call.seq, call.args.schema],
         [expected.node_id, stockCase, expected.seq, expected.args.schema], `Wrong ${lane} case order, sequence or schema: ${where}`);
       assert.deepEqual(call.args.input, expected.args.input, `Wrong ${lane} source input: ${where}`);
-      assert.deepEqual(memberOrder(line, 'args'), order, `Wrong ${lane} source input order: ${where}`);
+      assert.deepEqual(keyOrder(call.args), order, `Wrong ${lane} source input order: ${where}`);
     }
     matchingReply(request, reply);
-    assert.deepEqual(reply.result, trace.result, `Raw result differs from presented result: ${where}`);
-    if (!isDeepStrictEqual(reply.result, expected.result)) {
+    const raw = orderedConditionResult(reply.result, rawReply.keyOrder);
+    assertRawConditionResult(raw, orderedConditionResult(trace.result, presented.keyOrder), where);
+    if (conditionResultDifference(raw, outcome)) {
       // Python constructs diagnostic objects in its own key order. The digest
       // instead uses Rust's original order and the exact decoded values.
-      const digest = sha256(stringifyExactJson([memberOrder(replyLine, 'result'), reply.result]));
+      const digest = sha256(stringifyExactJson([rawReply.keyOrder(reply.result), reply.result]));
       changes.push([request.node_id, request.seq, digest]);
     }
   }

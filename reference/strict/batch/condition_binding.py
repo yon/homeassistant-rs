@@ -10,7 +10,6 @@ from importlib import import_module
 from types import ModuleType
 
 import probatio
-import pytest
 
 type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
 type JsonObject = dict[str, Json]
@@ -55,10 +54,9 @@ type StockCall = Callable[[str, JsonObject, Callable[[], Presented]], object]
 
 @dataclass(frozen=True, slots=True)
 class StrictBinding:
-    """Modules and fixture surface installed by the shared driver."""
+    """Modules installed by the shared driver."""
 
     modules: Mapping[str, ModuleType]
-    fixtures: object
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,11 +218,6 @@ def build_strict_binding(
             return _deliver(call(_OP, args, lambda reply: _present(schema, reply)))
         return validate
 
-    class Fixtures:
-        @pytest.fixture
-        def hass(self):
-            """Lifecycle marker only; registered validators cannot read fixture data."""
-
     exports = {
         "homeassistant": {},
         "homeassistant.core": {"DOMAIN": "homeassistant", "HomeAssistant": _HomeAssistant},
@@ -249,7 +242,7 @@ def build_strict_binding(
         if parent in modules:
             modules[parent].__path__ = []
             setattr(modules[parent], child, module)
-    return StrictBinding(modules, Fixtures())
+    return StrictBinding(modules)
 
 
 @contextmanager

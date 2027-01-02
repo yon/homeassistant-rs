@@ -109,6 +109,32 @@ async function withOutput(verify: (output: string, lock: string) => Promise<void
   }
 }
 
+function pathFaultPeer(batch: Batch) {
+  const run = batch.faults.find(fault => fault.name === 'path')?.run;
+  const nodeId = `${conditionsTarget}::test_condition_shorthand[single]`;
+  const trace = run?.observations.find(row => row.kind === 'trace' && row.node_id === nodeId && row.seq === 1);
+  const exchange = run?.exchanges.find(({ requestLine }) => {
+    const call = JSON.parse(requestLine);
+    return call.node_id === nodeId && call.seq === 1;
+  });
+  if (!run || trace?.kind !== 'trace' || !exchange) throw new Error('Missing unaffected singleton path fault peer');
+  return { run, trace, exchange };
+}
+
+function reorderPathFaultPeer(batch: Batch, presentReordered: boolean) {
+  const { run, trace, exchange } = pathFaultPeer(batch);
+  const reply = JSON.parse(exchange.replyLine);
+  expect(reply.result).toEqual(stableResult);
+  expect(trace.result).toEqual(stableResult);
+  const { entity_id, ...fields } = value;
+  const result = { ok: { value: [{ entity_id, ...fields }], templates: [] } };
+  exchange.replyLine = JSON.stringify({ ...reply, result });
+  if (presentReordered) {
+    trace.result = result;
+    run.observationJsonl = jsonl(run.observations);
+  }
+}
+
 test('the shared writer replaces stale output with the complete condition lanes', async () => {
   const batch = fixture();
   await withOutput(async (output, lock) => {
@@ -121,6 +147,9 @@ test('the shared writer replaces stale output with the complete condition lanes'
     expect(receipt.caughtBinding?.observations.at(-1)).toMatchObject({ status: 1, errors: [bindingError] });
     expect(receipt.faults.map(({ name, run, sources }) => [name, run.runId, sources.after])).toEqual(
       batch.faults.map(({ name, run }) => [name, run.runId, faultManifest.originalSources]));
+    const peer = pathFaultPeer(receipt);
+    expect(peer.exchange.replyLine).toBe(pathFaultPeer(batch).exchange.replyLine);
+    expect(JSON.stringify(peer.trace.result)).toBe(JSON.stringify(stableResult));
     expect(existsSync(lock)).toBe(false);
   });
 });
@@ -149,6 +178,10 @@ const rejected: readonly [string, (batch: Batch) => void, RegExp][] = [
     if (!wire) throw new Error('Missing fixture witness exchange');
     wire.replyLine = JSON.stringify({ ...JSON.parse(wire.replyLine), result: stableResult });
   }, /wrong number of changed replies/i],
+  ['reordered raw result keys for an unaffected fault peer', batch => reorderPathFaultPeer(batch, false),
+    /raw.*order|order.*(?:raw|presented)/i],
+  ['matching reordered raw and presented result keys for an unaffected fault peer', batch => reorderPathFaultPeer(batch, true),
+    /wrong number of changed replies|stock.*order|order.*stock/i],
   ['a staged mutant presented as restored sources', ({ faults: [fault] }) => { fault.sources.after = fault.sources.staged; }, /wrong restored source digests/i],
 ];
 
