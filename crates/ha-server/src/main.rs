@@ -1256,10 +1256,7 @@ fn load_config(config_dir: &Path) -> CoreConfig {
         info!("Loading configuration from {:?}", config_dir);
         match CoreConfig::load(config_dir) {
             Ok(cfg) => {
-                info!(
-                    "Configuration loaded: name={}, location=({}, {})",
-                    cfg.name, cfg.latitude, cfg.longitude
-                );
+                info!("Configuration loaded");
                 cfg
             }
             Err(e) => {
@@ -1503,6 +1500,86 @@ mod tests {
     pub(super) fn create_test_hass(temp_dir: &TempDir) -> HomeAssistant {
         let registries = Arc::new(Registries::new(temp_dir.path()));
         HomeAssistant::new(temp_dir.path(), registries)
+    }
+
+    fn write_startup_config(dir: &TempDir, yaml: &str) {
+        fs::write(dir.path().join("configuration.yaml"), yaml).unwrap();
+    }
+
+    fn load_config_with_startup_logs(dir: &TempDir) -> (CoreConfig, String) {
+        let log_path = dir.path().join("startup.log");
+        let subscriber = FmtSubscriber::builder()
+            .with_max_level(Level::TRACE)
+            .with_ansi(false)
+            .with_writer(fs::File::create(&log_path).unwrap())
+            .finish();
+
+        let config = tracing::subscriber::with_default(subscriber, || load_config(dir.path()));
+        let logs = fs::read_to_string(log_path).unwrap();
+        assert!(
+            logs.contains("Configuration loaded"),
+            "startup must report a successful configuration load"
+        );
+        (config, logs)
+    }
+
+    #[test]
+    fn startup_keeps_literal_name_and_coordinates_out_of_success_logs() {
+        const NAME: &str = "Synthetic Literal Household";
+        const LATITUDE: f64 = -53.246_813_57;
+        const LONGITUDE: f64 = -128.975_318_64;
+        let dir = TempDir::new().unwrap();
+        write_startup_config(
+            &dir,
+            &format!(
+                "homeassistant:\n  name: {NAME}\n  latitude: {LATITUDE}\n  longitude: {LONGITUDE}\n"
+            ),
+        );
+
+        let (config, logs) = load_config_with_startup_logs(&dir);
+        assert_eq!(config.name, NAME);
+        assert_eq!(config.latitude, LATITUDE);
+        assert_eq!(config.longitude, LONGITUDE);
+        let exposed: Vec<_> = [
+            ("literal name", NAME.to_owned()),
+            ("latitude", LATITUDE.to_string()),
+            ("longitude", LONGITUDE.to_string()),
+        ]
+        .into_iter()
+        .filter_map(|(field, value)| logs.contains(&value).then_some(field))
+        .collect();
+        assert!(exposed.is_empty(), "startup log exposes: {exposed:?}");
+    }
+
+    #[test]
+    fn startup_keeps_secret_name_out_of_success_logs() {
+        const NAME: &str = "Synthetic Secret Household";
+        let dir = TempDir::new().unwrap();
+        write_startup_config(&dir, "homeassistant:\n  name: !secret test_name\n");
+        fs::write(
+            dir.path().join("secrets.yaml"),
+            format!("test_name: {NAME}\n"),
+        )
+        .unwrap();
+
+        let (config, logs) = load_config_with_startup_logs(&dir);
+        assert_eq!(config.name, NAME);
+        assert!(!logs.contains(NAME), "startup log exposes the secret name");
+    }
+
+    #[test]
+    fn startup_keeps_environment_name_out_of_success_logs() {
+        // Cargo gives the test process this inert value, so no test mutates the environment.
+        const NAME: &str = env!("CARGO_PKG_NAME");
+        let dir = TempDir::new().unwrap();
+        write_startup_config(&dir, "homeassistant:\n  name: !env_var CARGO_PKG_NAME\n");
+
+        let (config, logs) = load_config_with_startup_logs(&dir);
+        assert_eq!(config.name, NAME);
+        assert!(
+            !logs.contains(NAME),
+            "startup log exposes the environment name"
+        );
     }
 
     #[test]
