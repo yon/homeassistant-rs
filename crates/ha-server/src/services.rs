@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio::sync::RwLock;
 use tracing::info;
 
-use crate::light_control::{includes_light_target, LightCommand, LightDispatcher};
+use crate::light_control::{includes_light_target, LightCommand};
 
 /// Extract entity_id from service call data, optionally filtering by domain.
 ///
@@ -71,33 +71,27 @@ pub(crate) fn register_stub_service(
 #[derive(Clone)]
 pub(super) enum PowerTarget {
     Domain(&'static str),
-    Generic {
-        command: LightCommand,
-        dispatcher: LightDispatcher,
-    },
+    Generic(LightCommand),
 }
 
 impl PowerTarget {
     fn description(&self) -> serde_json::Value {
         match self {
             Self::Domain(domain) => json!({"entity": {"domain": domain}}),
-            Self::Generic { .. } => json!({}),
+            Self::Generic(_) => json!({}),
         }
     }
 
     fn apply(self, call: ServiceCall, write_state: impl FnOnce(EntityId)) -> ServiceResult {
         let domain_filter = match self {
             Self::Domain(domain) => Some(domain),
-            Self::Generic {
-                command,
-                dispatcher,
-            } => {
+            Self::Generic(command) => {
                 if call
                     .service_data
                     .get("entity_id")
                     .is_some_and(includes_light_target)
                 {
-                    return dispatcher.execute(command, call);
+                    return command.reject_unavailable(call);
                 }
                 None
             }
@@ -109,7 +103,7 @@ impl PowerTarget {
     }
 }
 
-/// Register a service that sets an entity to a specific state or dispatches a light command.
+/// Register a service that sets local state and rejects generic light commands.
 ///
 /// Local state updates preserve existing attributes only when `preserve_attrs` is true.
 pub(crate) fn register_state_service(
@@ -153,7 +147,7 @@ pub(crate) fn register_state_service(
     );
 }
 
-/// Register a toggle service that flips local state or dispatches a light command.
+/// Register a toggle service that flips local state and rejects generic light commands.
 pub(crate) fn register_toggle_service(
     services: &Arc<ServiceRegistry>,
     states: &Arc<StateStore>,

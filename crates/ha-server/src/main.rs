@@ -31,7 +31,7 @@ use tokio::sync::RwLock;
 use tracing::{debug, info, warn, Level};
 use tracing_subscriber::FmtSubscriber;
 
-use light_control::{LightCommand, LightDispatcher};
+use light_control::LightCommand;
 
 #[cfg(feature = "python")]
 use ha_py_bridge::py_bridge::{load_allowlist_from_config, ConfigFlowManager, PyBridge};
@@ -144,19 +144,12 @@ impl HomeAssistant {
 
     /// Register core services
     fn register_core_services(&self) {
-        self.register_core_services_with_light_dispatch(LightDispatcher::default());
-    }
-
-    fn register_core_services_with_light_dispatch(&self, dispatcher: LightDispatcher) {
         use services::{
             register_state_service, register_stub_service, register_toggle_service, PowerTarget,
         };
 
         for command in LightCommand::ALL {
-            let target = PowerTarget::Generic {
-                command,
-                dispatcher: dispatcher.clone(),
-            };
+            let target = PowerTarget::Generic(command);
             let state = match command {
                 LightCommand::Toggle => {
                     register_toggle_service(&self.services, &self.states, "homeassistant", target);
@@ -1282,14 +1275,6 @@ fn load_config(config_dir: &Path) -> CoreConfig {
 
 /// Register all domain services (core, automation, script, input helpers).
 fn register_all_services(hass: &HomeAssistant, config_dir: &Path) {
-    #[cfg(feature = "python")]
-    match &hass.python_bridge {
-        Some(bridge) => hass.register_core_services_with_light_dispatch(
-            LightDispatcher::from_python(Some(bridge.async_bridge.clone())),
-        ),
-        None => hass.register_core_services(),
-    }
-    #[cfg(not(feature = "python"))]
     hass.register_core_services();
     hass.register_automation_services();
     hass.register_script_services();

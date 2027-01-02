@@ -1,6 +1,7 @@
 //! Dispatch registry-backed light commands without access to observed state.
 
 use std::collections::HashSet;
+#[cfg(feature = "python")]
 use std::sync::Arc;
 
 use ha_core::{EntityId, ServiceCall};
@@ -36,6 +37,12 @@ impl LightCommand {
             Self::TurnOff => "turn_off",
             Self::TurnOn => "turn_on",
         }
+    }
+
+    /// Generic light commands stay unavailable until checked grants (#79)
+    /// and a native provider are in place.
+    pub(super) fn reject_unavailable(self, call: ServiceCall) -> ServiceResult {
+        self.execute(call, |_, _, _| Err(DispatchFailure::Unavailable))
     }
 
     fn execute(
@@ -152,51 +159,6 @@ impl DispatchFailure {
     }
 }
 
-type SendLightCommand =
-    dyn Fn(&EntityId, LightCommand, &Value) -> Result<(), DispatchFailure> + Send + Sync;
-
-#[derive(Clone, Default)]
-pub(super) struct LightDispatcher(Option<Arc<SendLightCommand>>);
-
-impl LightDispatcher {
-    #[cfg(feature = "python")]
-    pub(super) fn from_python(bridge: Option<Arc<AsyncBridge>>) -> Self {
-        Self(bridge.map(|bridge| -> Arc<SendLightCommand> {
-            Arc::new(move |entity, command, options| {
-                match call_python_entity_service_async(
-                    &bridge,
-                    &entity.to_string(),
-                    command.service(),
-                    options.clone(),
-                ) {
-                    Ok(true) => Ok(()),
-                    // The bridge may fail after sending. Never fall back or retry.
-                    Ok(false) => Err(DispatchFailure::Unconfirmed),
-                    Err(error) => {
-                        debug!(%entity, service = command.service(), %error, "Light dispatch did not confirm an outcome");
-                        Err(DispatchFailure::Unconfirmed)
-                    }
-                }
-            })
-        }))
-    }
-
-    pub(super) fn execute(&self, command: LightCommand, call: ServiceCall) -> ServiceResult {
-        command.execute(call, |entity, command, options| {
-            self.send(entity, command, options)
-        })
-    }
-
-    fn send(
-        &self,
-        entity: &EntityId,
-        command: LightCommand,
-        options: &Value,
-    ) -> Result<(), DispatchFailure> {
-        self.0.as_ref().ok_or(DispatchFailure::Unavailable)?(entity, command, options)
-    }
-}
-
 /// The light handler receives dispatch access only. Observation stays with the
 /// provider's existing path, including any optimistic state it owns.
 #[cfg(feature = "python")]
@@ -205,9 +167,22 @@ pub(super) fn register(
     description: ServiceDescription,
     bridge: Option<Arc<AsyncBridge>>,
 ) {
-    let dispatcher = LightDispatcher::from_python(bridge);
     register_with_dispatch(services, description, move |entity, command, options| {
-        dispatcher.send(entity, command, options)
+        let bridge = bridge.as_ref().ok_or(DispatchFailure::Unavailable)?;
+        match call_python_entity_service_async(
+            bridge,
+            &entity.to_string(),
+            command.service(),
+            options.clone(),
+        ) {
+            Ok(true) => Ok(()),
+            // The bridge may fail after sending. Never fall back or retry.
+            Ok(false) => Err(DispatchFailure::Unconfirmed),
+            Err(error) => {
+                debug!(%entity, service = command.service(), %error, "Light dispatch did not confirm an outcome");
+                Err(DispatchFailure::Unconfirmed)
+            }
+        }
     });
 }
 
