@@ -3,7 +3,7 @@
 //! Provides Jinja2-compatible template rendering with Home Assistant-specific
 //! functions and filters.
 
-use crate::error::TemplateResult;
+use crate::error::{TemplateError, TemplateResult};
 use crate::filters;
 use crate::globals;
 use crate::states::{self, StatesObject};
@@ -11,6 +11,43 @@ use ha_state_store::StateStore;
 use minijinja::{Environment, Value};
 use std::sync::Arc;
 use tracing::debug;
+
+/// How to present the output of a whole template.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderMode {
+    /// Deliver the rendered text as a string with outer whitespace removed.
+    Text,
+    /// Classify the rendered output using the scoped string-render result types.
+    Parsed,
+}
+
+/// The value delivered by string rendering.
+#[derive(Debug, Eq, PartialEq)]
+pub enum RenderedValue {
+    /// Text, including a query string that remains text in parsed mode.
+    Text(String),
+    /// A parsed decimal integer representable as an `i64`.
+    Integer(i64),
+}
+
+/// Both the engine's rendered text and the value it delivers.
+#[derive(Debug, Eq, PartialEq)]
+pub struct RenderedTemplate {
+    rendered_text: String,
+    value: RenderedValue,
+}
+
+impl RenderedTemplate {
+    /// The complete engine output before trimming or result classification.
+    pub fn rendered_text(&self) -> &str {
+        &self.rendered_text
+    }
+
+    /// The value delivered under the requested mode.
+    pub fn value(&self) -> &RenderedValue {
+        &self.value
+    }
+}
 
 /// Template engine with Home Assistant extensions
 ///
@@ -147,6 +184,8 @@ impl TemplateEngine {
         env.add_function("distance", globals::distance);
         env.add_function("typeof", globals::typeof_fn);
         env.add_function("range", globals::range_fn);
+        env.add_function("slugify", filters::slugify);
+        env.add_function("urlencode", filters::urlencode_form);
 
         // Math functions as globals too
         env.add_function("min", |values: Value| -> Result<Value, minijinja::Error> {
@@ -202,11 +241,7 @@ impl TemplateEngine {
     /// Render a template string
     pub fn render(&self, template: &str) -> TemplateResult<String> {
         debug!("Rendering template: {}", template);
-
-        let tmpl = self.env.template_from_str(template)?;
-        let result = tmpl.render(())?;
-
-        Ok(result)
+        self.render_with_context(template, ())
     }
 
     /// Render a template with additional context variables
@@ -218,6 +253,27 @@ impl TemplateEngine {
         let tmpl = self.env.template_from_str(template)?;
         let result = tmpl.render(context)?;
         Ok(result)
+    }
+
+    /// Render a whole template, keeping its text separately from the delivered value.
+    ///
+    /// Parsed mode supports text and decimal integers in the string-render slice.
+    /// Native result shapes outside that scope return an error.
+    pub fn render_in_mode(
+        &self,
+        template: &str,
+        mode: RenderMode,
+    ) -> TemplateResult<RenderedTemplate> {
+        let rendered_text = self.render(template)?;
+        let text = rendered_text.trim();
+        let value = match mode {
+            RenderMode::Parsed => parse_string_render(text)?,
+            RenderMode::Text => RenderedValue::Text(text.to_owned()),
+        };
+        Ok(RenderedTemplate {
+            rendered_text,
+            value,
+        })
     }
 
     /// Evaluate a template and return the value
@@ -330,6 +386,36 @@ impl TemplateEngine {
     ) -> TemplateResult<usize> {
         self.load_custom_templates(config_dir)
     }
+}
+
+fn parse_string_render(text: &str) -> TemplateResult<RenderedValue> {
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let ascii_digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    let canonical_whole = !digits.is_empty()
+        && ascii_digits(digits)
+        && (digits.len() == 1 || !digits.starts_with('0'));
+
+    if canonical_whole {
+        return text
+            .parse::<i64>()
+            .map(RenderedValue::Integer)
+            .map_err(|_| TemplateError::UnsupportedParsedResult);
+    }
+
+    // The string-render contract does not evaluate container literals or
+    // present native booleans, nulls or decimals.
+    let decimal = digits
+        .split_once('.')
+        .is_some_and(|(left, right)| digits.len() > 1 && ascii_digits(left) && ascii_digits(right));
+    let container = (text.starts_with('[') && text.ends_with(']'))
+        || (text.starts_with('{') && text.ends_with('}'))
+        || (text.starts_with('(') && text.ends_with(')'));
+    if decimal || container || matches!(text, "True" | "False" | "None" | "true" | "false" | "none")
+    {
+        return Err(TemplateError::UnsupportedParsedResult);
+    }
+
+    Ok(RenderedValue::Text(text.to_owned()))
 }
 
 /// Create a standalone template engine for testing

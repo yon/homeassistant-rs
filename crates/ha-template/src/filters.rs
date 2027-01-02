@@ -2,7 +2,7 @@
 //!
 //! These filters extend minijinja with Home Assistant-specific functionality.
 
-use minijinja::value::{Kwargs, Value};
+use minijinja::value::{from_args, Kwargs, Rest, Value, ValueKind};
 use minijinja::{Error, ErrorKind, State};
 use regex::Regex;
 use std::cell::RefCell;
@@ -63,12 +63,28 @@ fn value_to_bool(value: &Value) -> Option<bool> {
 
 // ==================== String Filters ====================
 
-/// Convert a string to a slug
-pub fn slugify(value: &str, kwargs: Kwargs) -> Result<String, Error> {
-    let separator: String = kwargs
-        .get::<Option<String>>("separator")?
-        .unwrap_or_else(|| "_".to_string());
-    Ok(slug::slugify(value).replace('-', &separator))
+/// Convert text or a number to a slug, as a filter or global.
+pub fn slugify(args: Rest<Value>) -> Result<String, Error> {
+    let (value, positional, kwargs) = from_args::<(&Value, &[Value], Kwargs)>(&args)?;
+    let named = if kwargs.has("separator") {
+        Some(kwargs.get::<&Value>("separator")?)
+    } else {
+        None
+    };
+    kwargs.assert_all_used()?;
+    let separator = match (positional, named) {
+        ([], None) => "_",
+        ([], Some(separator)) | ([separator], None) => separator
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidOperation, "separator must be text"))?,
+        _ => {
+            return Err(Error::new(
+                ErrorKind::TooManyArguments,
+                "slugify takes one separator",
+            ));
+        }
+    };
+    Ok(slug::slugify(text_or_number(value)?).replace('-', separator))
 }
 
 /// Replace matches of a regex pattern with a replacement string
@@ -578,9 +594,55 @@ pub fn base64_decode(value: &str) -> Result<String, Error> {
         .map_err(|e| Error::new(ErrorKind::InvalidOperation, format!("invalid UTF-8: {}", e)))
 }
 
-/// URL encode a string
-pub fn urlencode(value: &str) -> String {
-    urlencoding::encode(value).to_string()
+/// URL encode scalar text or form-encode a mapping.
+pub fn urlencode(value: &Value) -> Result<String, Error> {
+    if value.kind() == ValueKind::Map {
+        urlencode_form(value)
+    } else {
+        let text = value
+            .as_str()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidOperation, "value is not a string"))?;
+        Ok(urlencoding::encode(text).into_owned())
+    }
+}
+
+/// Form-encode a mapping in the order supplied by the template.
+pub fn urlencode_form(value: &Value) -> Result<String, Error> {
+    if value.kind() != ValueKind::Map {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "urlencode expects a mapping",
+        ));
+    }
+
+    let mut output = String::new();
+    for key in value.try_iter()? {
+        let field = value.get_item(&key)?;
+        if !output.is_empty() {
+            output.push('&');
+        }
+        output.push_str(&form_component(&key)?);
+        output.push('=');
+        output.push_str(&form_component(&field)?);
+    }
+    Ok(output)
+}
+
+fn form_component(value: &Value) -> Result<String, Error> {
+    Ok(urlencoding::encode(&text_or_number(value)?).replace("%20", "+"))
+}
+
+fn text_or_number(value: &Value) -> Result<std::borrow::Cow<'_, str>, Error> {
+    if let Some(text) = value.as_str() {
+        Ok(text.into())
+    } else if value.kind() == ValueKind::Number {
+        Ok(value.to_string().into())
+    } else {
+        Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "expected text or a number",
+        ))
+    }
 }
 
 /// Convert ordinal number

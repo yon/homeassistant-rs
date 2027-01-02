@@ -55,7 +55,7 @@ mod filters;
 mod globals;
 mod states;
 
-pub use engine::{create_test_engine, TemplateEngine};
+pub use engine::{create_test_engine, RenderMode, RenderedTemplate, RenderedValue, TemplateEngine};
 pub use error::{TemplateError, TemplateResult};
 pub use globals::{DateTimeWrapper, TimeDeltaWrapper};
 pub use states::{StateWrapper, StatesObject};
