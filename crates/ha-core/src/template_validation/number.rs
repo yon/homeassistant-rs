@@ -131,7 +131,7 @@ impl Float {
     }
 }
 
-fn python_float_text(value: f64) -> String {
+pub(crate) fn python_float_text(value: f64) -> String {
     // The JSON writer supplies the shortest round-trip digits, with ties to even.
     // Python uses fixed notation for decimal exponents -4 through 15.
     let shortest = serde_json::to_string(&value).expect("writing a float to a String cannot fail");
